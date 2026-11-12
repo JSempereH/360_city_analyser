@@ -5,7 +5,7 @@
 Labels here come from OSM tags, which are noisy and cover few buildings: the
 scores say how well a provider agrees with OSM where OSM has an answer, not how
 accurate it is. A visual provider is only worth adopting if it beats the
-majority-class baseline and, where tags exist, the tag prior (see the roadmap).
+majority-class baseline and, where tags exist, the tag prior.
 Abstentions lower coverage, not accuracy, and are always reported.
 """
 

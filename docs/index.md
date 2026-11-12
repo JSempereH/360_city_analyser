@@ -22,8 +22,6 @@ Two minutes in Madrid's Salesas neighborhood: the assistant walks the street, fi
 </video>
 </div>
 
-![Viewer: building masks, selection in the panorama and on the mini-map, and moving between captures](viewer-demo.gif){ .demo }
-
 ## Where to start
 
 - **[User guide](guide.md)**: install, download a street, open the viewer, run the analysis, generate reports.
@@ -31,7 +29,6 @@ Two minutes in Madrid's Salesas neighborhood: the assistant walks the street, fi
 - **[Architecture](architecture.md)**: modules, caching, artifact contract and HTTP API.
 - **[Footprint corrections](footprint-corrections.md)**: reviewed, versioned fixes to OSM footprints.
 - **[Scaling and attributes](scaling-and-attributes.md)**: efficiency review, city-scale design, hardware, and structural attributes.
-- **[State of the art](state-of-the-art.md)**, **[Roadmap](roadmap.md)** and **[OpenFACADES reuse plan](openfacades-reuse-plan.md)**: measured results, prioritized work and what to reuse from related research.
 
 ## Principles
 

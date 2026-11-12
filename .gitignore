@@ -13,3 +13,5 @@ video/out/
 # Results and demo bundles carry data, which never goes into git.
 *.zip
 analysis-report-*.json
+# Internal notes, kept on this computer and never published (not in docs/, not in git).
+notes/

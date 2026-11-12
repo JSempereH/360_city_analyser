@@ -1,4 +1,4 @@
-.PHONY: viewer models test e2e lint worker-image evaluate demo-gif docs docs-build presentation-data presentation presentation-offline demo-bundle
+.PHONY: viewer models test e2e lint worker-image evaluate docs docs-build presentation-data presentation presentation-offline demo-bundle
 
 # Override on CPU-only machines: make viewer TORCH=cpu
 TORCH ?= cu126
@@ -33,10 +33,6 @@ worker-image:
 evaluate:
 	uv run python -m evaluation.run associate --semantic b5-384 --instances gdino-tiny --tag current --overlays
 	uv run python -m evaluation.run score --tag current
-
-# Needs the viewer running with the analysis settings used for data/demo-san-jose.
-demo-gif:
-	uv run --no-project --with playwright==1.62.0 python tools/record_demo.py --output docs/viewer-demo.gif
 
 # Same pinned Material version as the Docs workflow.
 MKDOCS ?= uvx --with mkdocs-material==9.6.14 mkdocs

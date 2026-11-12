@@ -34,15 +34,10 @@ extra_css:
 nav:
   - Home: index.md
   - User guide: guide.md
-  - Demo day: demo-day.md
   - Remote inference: remote-inference.md
   - Architecture: architecture.md
   - Footprint corrections: footprint-corrections.md
   - Scaling and attributes: scaling-and-attributes.md
-  - Experiments: experiments.md
-  - State of the art: state-of-the-art.md
-  - OpenFACADES reuse plan: openfacades-reuse-plan.md
-  - Roadmap: roadmap.md
 
 markdown_extensions:
   - admonition

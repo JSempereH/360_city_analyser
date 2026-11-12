@@ -9,11 +9,10 @@ Local-first tools to download Mapillary 360 panoramas, view them, segment visibl
 
 ![The survey assistant walks a street in Madrid, finds a building's facade, reads its views and writes its GEM v3 record](docs/assets/presentation-salesas.gif)
 
-The [full 2-minute walk](https://jsempereh.github.io/360_city_analyser/#the-survey-assistant-at-work) (four buildings in Madrid's Salesas, from the 1900s to today) is on the documentation site.
+The [full 2-minute autonomous walk](https://jsempereh.github.io/360_city_analyser/#the-survey-assistant-at-work) (four buildings in Madrid's Salesas, from the 1900s to today) is on the documentation site.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JSempereH/360_city_analyser/blob/main/notebooks/colab_quickstart.ipynb)
 
-**Documentation:** https://jsempereh.github.io/360_city_analyser/ (sources in [docs/](docs/)).
 
 ## Quick start
 
@@ -25,32 +24,59 @@ uv run city-analyser-viewer
 
 To let an agent walk a downloaded dataset and describe every building (GEM v3 structure, storeys, use) with a vision-language model on a GPU, run `uv run city-analyser-survey <dataset>`, or open the Colab notebook above. The viewer then shows the result when you click a building, and its presentation mode (`?present=1`) replays the survey as an assistant at work; `uv run city-analyser-demo <dataset>` prepares a presentation copy of an analyzed dataset.
 
-With a local model (Ollama, vLLM) or the model in process, the viewer's **Assistant** tab analyzes a building while you watch and answers questions about it, and every value can be corrected by hand. Survey on a GPU (Colab) and bring the results back with `city-analyser-results export/import`. See [Assistant](docs/guide.md#assistant-analyze-and-talk-in-real-time).
+With a local model (Ollama, vLLM) or the model in process, the viewer's **Assistant** tab analyzes a building while you watch and answers questions about it, and every value can be corrected by hand. Survey on a GPU (Colab) and bring the results back with `city-analyser-results export/import`.
 
-Run the commands from the repository root: datasets (`data/`), model weights (`models/`) and `.env` are read from the working directory.
+## Batch pipeline
 
-| Topic | Page |
-|---|---|
-| Install, download, viewer, analysis, reports, survey agent, evaluation, limits, licenses | [docs/guide.md](docs/guide.md) |
-| Run the models on a GPU box, cloud VM or Google Colab | [docs/remote-inference.md](docs/remote-inference.md) |
-| Modules, caching, artifact contract, HTTP API | [docs/architecture.md](docs/architecture.md) |
-| Footprint corrections | [docs/footprint-corrections.md](docs/footprint-corrections.md) |
-| Scaling, hardware, structural attributes | [docs/scaling-and-attributes.md](docs/scaling-and-attributes.md) |
-| Experiments, reference data (cadastre) and next steps | [docs/experiments.md](docs/experiments.md) |
-| Measured results and candidate models | [docs/state-of-the-art.md](docs/state-of-the-art.md) |
-| Prioritized work | [docs/roadmap.md](docs/roadmap.md) |
+Every stage is a command that works on a dataset directory, `data/<dataset>/`, and can be stopped and rerun: finished work is skipped, so a crash, a Colab disconnect or a Ctrl+C costs nothing. Run them from the repository root.
 
-Preview the site locally with `make docs` (http://127.0.0.1:8000/, live reload; `make docs-build` runs the strict build used in CI).
+```bash
+export MAPILLARY_ACCESS_TOKEN='MLY|...'          # or put it in .env
 
-## Principles
+# 1. Download panoramas (one street, or any area tile by tile)
+uv run city-analyser-download --center 40.4231,-3.6930 --radius-m 200 --output data/madrid-salesas
+uv run city-analyser-download --tiled-bbox=-0.40,39.46,-0.36,39.49 --max-images 500 --output data/valencia-centro
 
-- OSM is the building-footprint source and identity. Local footprint corrections are explicit, reviewed and versioned against the OSM element version; never silent.
-- Original Mapillary GPS controls visible camera positions and navigation.
-- Refined poses only support image-to-footprint association.
-- SfM is optional depth evidence and never replaces the displayed GPS track.
-- Reports are deterministic and do not run an LLM or GEM classifier.
-- Building attributes from a vision-language model are a separate output: they carry their crops and the model's observations, abstain when views disagree, and are uncalibrated until scored against labeled data.
-- The system abstains when its evidence is insufficient or ambiguous.
+# 2. Segment buildings and associate them with OSM footprints (models run on the GPU if there is one)
+uv run city-analyser-analyze madrid-salesas --report analysis-report.json
+
+# 3. Describe every building with a vision-language model (GEM v3), or only the OSM-tag prior with --no-vlm
+uv run city-analyser-survey madrid-salesas
+
+# 4. One row per building: GeoJSON, CSV and GeoParquet, with a coverage report
+uv run city-analyser-export madrid-salesas --provider merged
+```
+
+| Command | What it does | Useful options |
+|---|---|---|
+| `city-analyser-download` | Mapillary panoramas and a manifest into `data/<dataset>/` | `--center` + `--radius-m`, `--bbox`, `--tiled-bbox`, `--max-images`, `--min-spacing-m`, `--captured-after`, `--dry-run` |
+| `city-analyser-analyze <dataset>` | Per-panorama analysis into `data/<dataset>/analysis/` | `--limit`, `--force`, `--retry-failed`, `--skip-low-quality`, `--max-views-per-building`, `--perception-only` |
+| `city-analyser-survey <dataset>` | Walks the dataset tile by tile and describes each building | `--no-vlm`, `--max-tiles`, `--max-buildings`, `--vlm-backend {transformers,openai}`, `--vlm-model`, `--vlm-url` |
+| `city-analyser-export <dataset>` | Per-building table under `data/<dataset>/exports/` | `--provider {osm-tag-prior,vlm_<model>,human-review,merged}` |
+| `city-analyser-progress <dataset>` | Progress page of a running batch (map, ETA, errors) | `--watch SECONDS` |
+| `city-analyser-results export/import` | Move results between machines, such as from Colab to your laptop | `--with-images` |
+
+Several areas in a row are a shell loop:
+
+```bash
+for area in madrid-salesas valencia-centro; do
+  uv run city-analyser-analyze "$area" --skip-low-quality && uv run city-analyser-survey "$area"
+done
+```
+
+Model choice, device, cache folders and thresholds are environment variables (`BUILDING_ANALYSIS_MODEL`, `BUILDING_ANALYSIS_DEVICE`, ...); see the [user guide](docs/guide.md#analysis). To run the models on another machine, see [remote inference](docs/remote-inference.md).
+
+The same stages can be called from Python; both return a summary dictionary and resume like the commands:
+
+```python
+from pathlib import Path
+from city_analyser.batch_analysis import analyze_dataset
+from city_analyser.survey import run_survey
+
+data, models = Path("data"), Path("models")
+analyze_dataset(data, models, "madrid-salesas", skip_low_quality=True)
+run_survey(data, models, "madrid-salesas", max_buildings=50)   # no provider_factory: OSM-tag prior only
+```
 
 ## License
 

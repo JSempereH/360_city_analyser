@@ -1,4 +1,4 @@
-"""city-analyser-experiment: run attribute providers against reference data and compare them (see docs/experiments.md)."""
+"""city-analyser-experiment: run attribute providers against reference data and compare them."""
 
 from __future__ import annotations
 

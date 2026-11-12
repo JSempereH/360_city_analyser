@@ -1,4 +1,4 @@
-"""Experiment files: a dataset, the reference sources and the runs to compare (see docs/experiments.md)."""
+"""Experiment files: a dataset, the reference sources and the runs to compare."""
 
 from __future__ import annotations
 

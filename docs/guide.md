@@ -117,7 +117,7 @@ This measures runtime and memory, not accuracy; use `evaluation/` for accuracy.
 
 ### Hardware
 
-Measured on a 4-core laptop CPU (no GPU), one 2048x1024 panorama:
+Measured on a 4-core CPU (no GPU), one 2048x1024 panorama:
 
 | Stage | Time | Peak RAM |
 |---|---|---|
@@ -134,7 +134,7 @@ export BUILDING_ANALYSIS_INSTANCE_SEGMENTER=detector
 export BUILDING_ANALYSIS_INSTANCE_BOX_THRESHOLD=0.10
 ```
 
-The first run downloads the YOLOE weights and its MobileCLIP text encoder into `models/ultralytics/`. Measured end to end with SegFormer-B0: about 10 s per panorama warm and 1.8 GB peak RAM on the 4-core laptop CPU.
+The first run downloads the YOLOE weights and its MobileCLIP text encoder into `models/ultralytics/`. Measured end to end with SegFormer-B0: about 10 s per panorama warm and 1.8 GB peak RAM on a 4-core CPU.
 
 On CPU-only machines either accept the instance cost, reduce `BUILDING_ANALYSIS_INSTANCE_VIEWS`, or set `BUILDING_ANALYSIS_INSTANCES=off`, or send inference to a GPU worker ([remote inference](remote-inference.md)). Run one analysis process at a time on machines with 16 GB RAM or less. GPU memory has not been measured in this repository. Weights for SegFormer-B5 plus the instance models are about 0.6 GB in half precision, so a 4 GB GPU should hold them; batches halve automatically on CUDA out-of-memory. Budget more for Mask2Former `high` (about 216 M parameters).
 
@@ -156,7 +156,7 @@ Reports assess image-to-footprint association. They do not certify surveyed posi
 
 ## Image quality, building index, crops and attributes
 
-These tools come from the [OpenFACADES reuse plan](openfacades-reuse-plan.md).
+These tools build on ideas from [OpenFACADES](https://arxiv.org/abs/2504.02866) (NUS, 2025): a quality gate, a building index, per-building crops and vision-language attributes.
 
 **Image quality.** Every analysis records `image_quality` in its metadata: sharpness (variance of the Laplacian over the facade band of the panorama, resized to 2048 px wide), brightness, file size and the flags `blurry`, `dark`, `overexposed` and `small_file`. Flagged views stay listed but their report score is halved and the reason is shown. Thresholds are `BUILDING_ANALYSIS_MIN_SHARPNESS` (default 100), `BUILDING_ANALYSIS_MIN_BRIGHTNESS` (20), `BUILDING_ANALYSIS_MAX_BRIGHTNESS` (200) and `BUILDING_ANALYSIS_MIN_FILE_BYTES` (20480); changing one re-associates the affected panoramas. The sharpness default was set on 24 local panoramas (clean ones scored 405 to 1087; a mild blur scored 178 and a stronger one 33), so recalibrate it on your own imagery. `city-analyser-analyze --skip-low-quality` leaves flagged panoramas out before any model runs.
 
@@ -245,7 +245,7 @@ With a model configured, the presentation runs **live**: the model analyzes each
 
 URL options, kept while the presentation runs: `speed=2` (pace; the default 1.5 keeps a building to about 40 seconds, and 1 reads at about 330 words a minute), `min-score=0.03` (leave out buildings whose best view shows only a sliver of facade; a higher value gives a shorter tour), `then=other-demo,third-demo` (continue with other datasets after each walk), `live=0` (replay even with a model configured), `references=1` (evaluation mode, below).
 
-**Without a network.** Leaflet is served from the viewer itself, map tiles go through `/tiles/`, which keeps every tile it fetches under `data/.tile-cache/` (`CITY_ANALYSER_TILE_CACHE_DIR`), and OSM footprints use their disk snapshot, even an expired one, when no Overpass server answers. With `CITY_ANALYSER_OFFLINE=1` (`make presentation-offline`) nothing is fetched: a tile never seen is left blank. See [Demo day](demo-day.md).
+**Without a network.** Leaflet is served from the viewer itself, map tiles go through `/tiles/`, which keeps every tile it fetches under `data/.tile-cache/` (`CITY_ANALYSER_TILE_CACHE_DIR`), and OSM footprints use their disk snapshot, even an expired one, when no Overpass server answers. With `CITY_ANALYSER_OFFLINE=1` (`make presentation-offline`) nothing is fetched: a tile never seen is left blank.
 
 **Evaluation mode.** The analysis and the model never read reference data, and most cities have no cadastre, so by default the viewer does not show it either. With `references=1` in the viewer URL (with or without `present=1`), the building card adds the cadastre's value next to each answer (marked when they differ) and the parcel with a link to its page, and the presentation's Check phase compares the record with it. Use it to evaluate, not to present the tool.
 
@@ -257,7 +257,7 @@ To let someone else browse analyzed datasets and their AI answers, or show them 
 uv run city-analyser-results share my-dataset [other-dataset ...] --output my-results.zip
 ```
 
-The archive holds `data/<dataset>/` for each dataset (panoramas, analyses, masks, crops, answers, reviews, and a presentation route if there is one), the OSM footprints and map tiles of their areas from the local caches, and a generated `HOW-TO-VIEW.md` in English with every step for the recipient: clone the repository, `uv sync`, unpack the archive into the checkout, and start the viewer with the analysis settings read from the analyses themselves (`CITY_ANALYSER_OFFLINE=1` included, so it works without a network), plus the address of each dataset. It refuses datasets whose analyses mix settings, or were made with settings it cannot write down. Map tiles are only those already seen on this machine; open each dataset once with a network before sharing it if the recipient will be offline.
+The archive holds `data/<dataset>/` for each dataset (panoramas, analyses, masks, crops, answers, reviews, and a presentation route if there is one), the OSM footprints and map tiles of their areas from the local caches, and a generated `HOW-TO-VIEW.md` in English with every step for the recipient: clone the repository, `uv sync`, unpack the archive into the checkout, and start the viewer with the analysis settings read from the analyses themselves (`CITY_ANALYSER_OFFLINE=1` included, so it works without a network), plus the address of each dataset. It refuses datasets whose analyses mix settings, or were made with settings it cannot write down. Map tiles are only those already cached; open each dataset once with a network before sharing it if the recipient will be offline.
 
 ## From Colab (or any GPU machine) to the viewer
 
@@ -279,7 +279,7 @@ uv run city-analyser-groundtruth catastro valencia-ciutat-vella  # match footpri
 uv run city-analyser-experiment run experiments/valencia-pilot.toml
 ```
 
-Runs go to `data/<dataset>/experiments/<name>/<run>/` and never change what the viewer shows; the report (`report.html`, `.md`, `.json`) compares coverage, accuracy, macro F1, error and bias per attribute and source. See [Experiments](experiments.md) for the plan, the caveats of each source and the next steps.
+Runs go to `data/<dataset>/experiments/<name>/<run>/` and never change what the viewer shows; the report (`report.html`, `.md`, `.json`) compares coverage, accuracy, macro F1, error and bias per attribute and source.
 
 ## Processing a whole city
 
@@ -360,7 +360,7 @@ uv run --no-project --with playwright==1.62.0 python tools/viewer_check.py --dat
 - The separation benchmark has 8 annotated panoramas (52 buildings, 3 cities): enough to compare variants, not to certify accuracy.
 - Open-vocabulary detectors treat a block of attached facades as one building; separation inside it relies on the projected footprints and therefore on the pose.
 
-The prioritized work, metrics, and model-adoption rules are in [roadmap.md](roadmap.md). Scaling, hardware, and structural-attribute plans are in [docs/scaling-and-attributes.md](scaling-and-attributes.md).
+Scaling, hardware, and structural-attribute plans are in [docs/scaling-and-attributes.md](scaling-and-attributes.md).
 
 ## License and privacy
 

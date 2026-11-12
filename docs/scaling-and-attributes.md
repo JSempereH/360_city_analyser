@@ -7,7 +7,7 @@ This review covers four questions:
 - which models to use for each stage, including a vision-language model (VLM) for structural attributes;
 - how to validate attribute predictions against a European census.
 
-Measured numbers come from this repository on a 4-core laptop CPU (no GPU). GPU and throughput figures are estimates and are labeled as such. Model and dataset claims come from the cited sources and have not been reproduced here.
+Measured numbers come from this repository on a 4-core CPU (no GPU). GPU and throughput figures are estimates and are labeled as such. Model and dataset claims come from the cited sources and have not been reproduced here.
 
 ## 1. Efficiency review
 
@@ -27,7 +27,7 @@ The critical path is `analyze_panorama` in `building_analysis.py`. The review fo
 | 10 | OSM comes from Overpass per ~110 m cell: fine locally, rate-limited and not reproducible at scale | Open: use a frozen Geofabrik extract (section 2) |
 | 11 | The downloader fetches the largest derivative, but analysis caps width at 2048 px | Open: download 2048 px derivatives for batch runs |
 
-The project's own benchmark (`docs/state-of-the-art.md`) also shows that instances now decide building extent: Mask2Former brings no gain over SegFormer-B5, and the semantic stage mainly supplies vegetation and a fallback. That stage is a candidate for simplification (section 4).
+The project's own benchmark also shows that instances now decide building extent: Mask2Former brings no gain over SegFormer-B5, and the semantic stage mainly supplies vegetation and a fallback. That stage is a candidate for simplification (section 4).
 
 ### Measured effect
 
@@ -38,7 +38,7 @@ On the 3 `demo-san-jose` panoramas, CPU only, `BUILDING_ANALYSIS_MODEL=balanced`
 | Full analysis, models loaded | 117-131 s per panorama | 89-98 s per panorama |
 | Re-analysis after an association or `ANALYSIS_VERSION` change | same as a full analysis | **0.5-0.6 s per panorama** |
 
-Run-to-run variation on this laptop is about ±15 % (a warm baseline run was slower than a cold one), and the detector code did not change. **CPU model speed is therefore unchanged within noise.** The measured gain is the stage cache. The device-side view sampling and batched SAM encoding target GPUs and have not been measured.
+Run-to-run variation on the CPU is about ±15 % (a warm baseline run was slower than a cold one), and the detector code did not change. **CPU model speed is therefore unchanged within noise.** The measured gain is the stage cache. The device-side view sampling and batched SAM encoding target GPUs and have not been measured.
 
 Quality on the separation benchmark (8 annotated panoramas, 52 buildings) is unchanged within noise:
 
@@ -69,18 +69,18 @@ Panoramax    [+depth]              per panorama              per spatial tile   
 | Images and artifacts | Local NVMe disk or MinIO | S3 or GCS (object storage) |
 | Results | PostGIS (buildings, assignments, attributes) plus Parquet for analysis | Same |
 | GPU | One worker, batches of K panoramas, CPU -> GPU -> CPU pipeline | N stateless workers; vLLM for the VLM |
-| Observability | Stage timings, peak memory, model revision, IDs (roadmap phase 5) | Same, plus queue metrics |
+| Observability | Stage timings, peak memory, model revision, IDs | Same, plus queue metrics |
 
 Indicative volume: with one capture every 10 m, a city with 1,000 km of streets has about **100,000 panoramas**. At about 1 MB per panorama (2048 px JPEG) plus about 0.2 MB of masks, that is **about 120 GB**.
 
 ## 3. Hardware requirements
 
-The CPU figures are measured on the 4-core laptop (about 1.5-2 minutes per panorama for the full pipeline, most of it in the instance stage). **The GPU figures are estimates**; `city-analyser-analyze --report` records per-panorama timings and peak memory so they can be measured.
+The CPU figures are measured on a 4-core CPU (about 1.5-2 minutes per panorama for the full pipeline, most of it in the instance stage). **The GPU figures are estimates**; `city-analyser-analyze --report` records per-panorama timings and peak memory so they can be measured.
 
 | Profile | CPU / RAM | GPU | Expected throughput |
 |---|---|---|---|
 | Local development (viewer and tests) | 8 or more cores, **32 GB** | 8-16 GB (RTX 4060 Ti 16 GB or 4070) | A few seconds per panorama |
-| Perception worker | 16 vCPU, **64 GB** (decoding and association run on CPU), NVMe | **24 GB** (L4, A10G or RTX 4090) | Estimated 1-3 s per panorama. 100k panoramas take about 1-4 days on one GPU (about 140 days on the laptop CPU) |
+| Perception worker | 16 vCPU, **64 GB** (decoding and association run on CPU), NVMe | **24 GB** (L4, A10G or RTX 4090) | Estimated 1-3 s per panorama. 100k panoramas take about 1-4 days on one GPU (about 140 days on a 4-core CPU) |
 | 8B VLM (Qwen3-VL-8B) | 32 GB | 24 GB in bf16 (about 17 GB of weights); 8-12 GB quantized to 4 bits | Hundreds of crops per minute with vLLM |
 | 32B VLM | 64 GB | 48 GB (L40S) quantized, or 80 GB (H100) in bf16 | Quality reference and teacher |
 
@@ -94,7 +94,7 @@ License column: **P** means permissive (Apache or MIT); **NC** means non-commerc
 |---|---|---|---|
 | Semantic (vegetation and fallback) | SegFormer-B5 (NC) | Mask2Former is already measured to bring no gain. Try **removing the stage** and detecting vegetation with the same Grounded-SAM (prompt "tree."), or use EoMT (MIT) | SegFormer is NC: replace it for commercial use |
 | Instances | Grounding DINO tiny + SAM 2.1 small (P) | Keep it: it is the best measured option (F 0.813). Test **SAM 3** on GPU as a single model that segments "building" and "tree" directly | SAM 3 has its own license: check it |
-| Pose against OSM | Silhouette search | OrienterNet or OSMLoc on GPU (next roadmap step) | OrienterNet is NC |
+| Pose against OSM | Silhouette search | OrienterNet or OSMLoc on GPU | OrienterNet is NC |
 | Depth | Optional SfM | Depth Anything V2 Small to mark building edges and occlusions | P |
 | **Attributes (GEM)** | Zero-shot VLM provider (Qwen3-VL) answering GEM v3 codes, behind `city-analyser-survey`; uncalibrated | See section 5: a supervised classifier (SigLIP 2 or DINOv3 with multi-view pooling) as the baseline, and a VLM (Qwen3-VL) to explain and act as a teacher | SigLIP 2 and Qwen3-VL: P; DINOv3 has its own license |
 
@@ -140,7 +140,7 @@ Protocol:
 2. **Spatial splits:** hold out whole neighborhoods or a whole city, so neighboring facades do not leak between training and test.
 3. **Per-building metrics:** macro F1, balanced accuracy, confusion matrix, ECE and Brier score, and risk-coverage with abstention.
 4. **Aggregated metrics** (BGRI, ESRM20): distance between the predicted and census distributions per subsection (Jensen-Shannon or total variation) and per-class count error.
-5. **Mandatory baselines:** majority class, cadastral prior and visual classifier. A VLM is adopted only if it beats the prior and the classifier (roadmap model adoption rule).
+5. **Mandatory baselines:** majority class, cadastral prior and visual classifier. A VLM is adopted only if it beats the prior and the classifier.
 6. **Pilot:** one district with 2,000-5,000 buildings (Alvalade, or a Valencia neighborhood for cadastral attributes).
 
 ## 7. Next steps, in order

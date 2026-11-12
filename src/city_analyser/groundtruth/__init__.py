@@ -1,7 +1,7 @@
 """Reference values to measure attribute providers against: the cadastre, an engineer-labeled evaluation set and OSM tags.
 
 Each source measures different attributes and is never mixed with another in
-one score (see docs/experiments.md).
+one score.
 """
 
 from __future__ import annotations

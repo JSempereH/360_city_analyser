@@ -4,7 +4,7 @@ Three independent sources describe a building in a panorama: the mask the
 analysis assigned it (image), its OSM walls rendered from the refined pose
 (geometry) and, for the roof, its known or default height. Where they disagree
 the view is suspect. Each signal below answers one failure seen when masks were
-reviewed by eye (``docs/experiments.md``, point 4) and comes with a readable
+reviewed by eye and comes with a readable
 reason; a view is flagged, never deleted, so a wrong pose or footprint that
 makes a good mask look bad can still be told apart by a person.
 
