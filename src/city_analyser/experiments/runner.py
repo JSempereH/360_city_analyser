@@ -21,13 +21,31 @@ from pathlib import Path
 from typing import Any
 
 from ..analysis_cache import atomic_write_json
-from ..attributes.cli import ModelSettings, attributes_path, load_crops, osm_tags, read_attributes, write_attributes
+from ..attributes.cli import (
+    ModelSettings,
+    attributes_path,
+    load_crops,
+    osm_tags,
+    read_attributes,
+    write_attributes,
+)
 from ..attributes.prior import osm_prior
 from ..attributes.regional import GUIDANCE_VERSION
 from ..attributes.taxonomy import TAXONOMY_VERSION
-from ..attributes.vlm import PROMPT_VERSION, VLMProvider, inputs_fingerprint, no_clean_view_result
+from ..attributes.vlm import (
+    PROMPT_VERSION,
+    VLMProvider,
+    inputs_fingerprint,
+    no_clean_view_result,
+)
 from ..building_analysis import ANALYSIS_VERSION
-from ..building_inspection.crops import analyzed_building_ids, crops_directory, export_building_crops, set_aside_views
+from ..building_inspection.crops import (
+    analyzed_building_ids,
+    crops_directory,
+    export_building_crops,
+    set_aside_views,
+)
+from ..datasets import dataset_manifest
 from ..groundtruth import load_truth
 from .config import ExperimentConfig, RunConfig
 
@@ -55,8 +73,6 @@ def select_buildings(data_root: Path, config: ExperimentConfig) -> list[str]:
 
 
 def _run_prior(dataset_dir: Path, run_dir: Path, buildings: list[str], record: Callable[..., None]) -> None:
-    from ..local_viewer import dataset_manifest
-
     manifest = dataset_manifest(dataset_dir.parent, dataset_dir.name)
     for building in buildings:
         started = time.perf_counter()
@@ -82,8 +98,6 @@ def _run_saved(dataset_dir: Path, run_dir: Path, run: RunConfig, buildings: list
 
 
 def _run_vlm(dataset_dir: Path, run_dir: Path, run: RunConfig, buildings: list[str], record: Callable[..., None], model_root: Path, log: Callable[[str], None]) -> None:
-    from ..local_viewer import dataset_manifest
-
     manifest = dataset_manifest(dataset_dir.parent, dataset_dir.name)
     images = {str(image["id"]): image for image in manifest["images"] if isinstance(image, dict) and "id" in image}
     settings = ModelSettings(run.backend, run.model or "", run.url, options=dict(run.options), cache_dir=model_root)

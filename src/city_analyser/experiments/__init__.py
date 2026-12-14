@@ -6,6 +6,8 @@ import argparse
 from pathlib import Path
 
 from .config import load_config
+from .report import write_report
+from .runner import run_experiment
 
 
 def main() -> None:
@@ -19,8 +21,6 @@ def main() -> None:
             command.add_argument("--model-root", type=Path, default=Path("models"), help="weights for transformers runs")
             command.add_argument("--only", help="comma-separated run ids to run (default: all)")
     args = parser.parse_args()
-    from .report import write_report
-    from .runner import run_experiment
 
     try:
         config = load_config(args.config)

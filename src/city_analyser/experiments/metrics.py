@@ -7,9 +7,12 @@ provider that answers only easy buildings looks accurate and covers little.
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
+
+from ..attributes.taxonomy import CATEGORICAL_ATTRIBUTES, NUMERIC_ATTRIBUTES
 
 # Numeric answers within this distance of the reference count as right.
 TOLERANCE = {"floors": 1.0, "construction_year": 10.0}
@@ -74,8 +77,6 @@ def evaluate(predictions: dict[str, dict[str, Any]], truth: dict[str, dict[str, 
 
     Every building with a reference value counts; a building the provider did not describe counts as an abstention.
     """
-    from ..attributes.taxonomy import CATEGORICAL_ATTRIBUTES, NUMERIC_ATTRIBUTES
-
     report: dict[str, Any] = {}
     for attribute, classes in CATEGORICAL_ATTRIBUTES.items():
         buildings = sorted(b for b in truth if truth[b].get(attribute) is not None)

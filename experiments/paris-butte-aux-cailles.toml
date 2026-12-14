@@ -1,0 +1,33 @@
+# Validation on a neighborhood with official references (docs/guide.md, "Validating against official references"):
+# Butte-aux-Cailles, Paris 13e, 242 Mapillary panoramas of June 2023 and 747 building groups in the French BDNB.
+# The GPU part runs in notebooks/colab_paris_validation.ipynb; the laptop part is:
+#   uv run city-analyser-download --tiled-bbox=2.348,48.824,2.358,48.830 --output data/paris-butte-aux-cailles \
+#     --max-images 2000 --min-spacing-m 10 --captured-after 2023-01-01 --image-size original --max-api-pages 10
+#   (analysis and survey on the GPU, then) uv run city-analyser-results import results-paris-butte-aux-cailles.zip
+#   uv run city-analyser-groundtruth bdnb paris-butte-aux-cailles
+#   uv run city-analyser-experiment run experiments/paris-butte-aux-cailles.toml
+name = "paris-butte-aux-cailles"
+dataset = "paris-butte-aux-cailles"
+truth = ["bdnb", "evaluation_set", "osm_tags"]
+buildings = "with_truth"
+
+# The settings the notebook analyzes with: analyses made with others do not count.
+[analysis]
+BUILDING_ANALYSIS_MODEL = "balanced"
+BUILDING_ANALYSIS_TILE_SIZE = "384"
+
+[[runs]]
+id = "prior"
+kind = "prior"
+
+# The survey's answers from the notebook. A GPU with less than 22 GB uses the 4B model; the run that
+# was not made is reported as missing.
+[[runs]]
+id = "qwen3-vl-8b"
+kind = "saved"
+provider = "vlm:Qwen/Qwen3-VL-8B-Instruct"
+
+[[runs]]
+id = "qwen3-vl-4b"
+kind = "saved"
+provider = "vlm:Qwen/Qwen3-VL-4B-Instruct"

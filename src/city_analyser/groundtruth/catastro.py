@@ -18,18 +18,26 @@ from __future__ import annotations
 import json
 import re
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
+from shapely.geometry import MultiPolygon, Polygon
+
+from .matching import (
+    MIN_IOU,
+    match,
+    median_point,
+    panorama_points,
+    projected_area,
+    projected_footprints,
+)
+
 FEED_URL = "https://www.catastro.hacienda.gob.es/INSPIRE/buildings/ES.SDGC.BU.atom.xml"
 ATTRIBUTION = "Dirección General del Catastro, INSPIRE buildings (author and owner of the information)"
-MIN_IOU = 0.5
-# Area around the panoramas whose cadastral buildings are read, in meters.
-MARGIN_M = 150.0
 USE_TO_TYPE = {"3_industrial": "industrial", "4_1_office": "office", "4_2_retail": "retail", "4_3_publicServices": "public"}
 _YEAR = re.compile(r"^(\d{4})")
 
@@ -119,8 +127,6 @@ def _child_text(element: ElementTree.Element, name: str) -> str | None:
 
 
 def _polygon(element: ElementTree.Element) -> Any:
-    from shapely.geometry import MultiPolygon, Polygon
-
     polygons = []
     for patch in (node for node in element.iter() if _local(node.tag) == "PolygonPatch"):
         rings = []
@@ -176,66 +182,16 @@ def building_type(use: str | None, dwellings: int | None) -> str | None:
     return USE_TO_TYPE.get(use or "")
 
 
-def match(osm: dict[str, Any], cadastre: dict[str, Any], min_iou: float = MIN_IOU) -> list[tuple[str, str, float]]:
-    """One-to-one pairs (osm id, cadastral reference, IoU) that are each other's best match above ``min_iou``."""
-    from shapely.strtree import STRtree
-
-    references = list(cadastre)
-    tree = STRtree([cadastre[reference]["geometry"] for reference in references])
-    scores: list[tuple[str, str, float]] = []
-    for osm_id, geometry in osm.items():
-        for index in tree.query(geometry):
-            other = cadastre[references[int(index)]]["geometry"]
-            union = geometry.union(other).area
-            if union > 0:
-                scores.append((osm_id, references[int(index)], geometry.intersection(other).area / union))
-    best_osm: dict[str, tuple[str, float]] = {}
-    best_cadastre: dict[str, tuple[str, float]] = {}
-    for osm_id, reference, iou in scores:
-        if iou > best_osm.get(osm_id, ("", 0.0))[1]:
-            best_osm[osm_id] = (reference, iou)
-        if iou > best_cadastre.get(reference, ("", 0.0))[1]:
-            best_cadastre[reference] = (osm_id, iou)
-    return sorted((osm_id, reference, round(iou, 4)) for osm_id, (reference, iou) in best_osm.items()
-                  if iou >= min_iou and best_cadastre[reference][0] == osm_id)
-
-
-def dataset_footprints(dataset_dir: Path) -> dict[str, dict[str, Any]]:
-    """OSM footprints (GeoJSON geometry) of the buildings the dataset's analyses name."""
-    from ..building_analysis import panorama_analysis_files
-
-    footprints: dict[str, dict[str, Any]] = {}
-    for path in panorama_analysis_files(dataset_dir):
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        for record in (payload.get("building_ids") or {}).values():
-            if isinstance(record, dict) and record.get("footprint_geometry") and record.get("osm_id"):
-                footprints.setdefault(record["osm_id"], record["footprint_geometry"])
-    return footprints
-
-
-def build_reference(data_root: Path, dataset_id: str, cache_dir: Path, *, min_iou: float = MIN_IOU, log: Any = print) -> dict[str, Any]:
-    from pyproj import Transformer
-    from shapely.geometry import box, shape
-    from shapely.ops import transform
-
-    from ..local_viewer import dataset_manifest
-    from ..multi_view_analysis import panorama_coordinates
-
+def build_reference(data_root: Path, dataset_id: str, cache_dir: Path, *, min_iou: float = MIN_IOU, log: Callable[[str], None] = print) -> dict[str, Any]:
     dataset_dir = data_root / dataset_id
-    points = [coordinates for image in dataset_manifest(data_root, dataset_id)["images"] if (coordinates := panorama_coordinates(image))]
-    if not points:
-        raise ValueError(f"{dataset_id} has no georeferenced panorama")
-    longitude = sorted(point[0] for point in points)[len(points) // 2]
-    latitude = sorted(point[1] for point in points)[len(points) // 2]
+    points = panorama_points(data_root, dataset_id)
+    longitude, latitude = median_point(points)
     municipality = find_municipality(longitude, latitude, cache_dir)
     log(f"Municipality {municipality['code']} {municipality['name']}; downloading its buildings (cached after the first time)...")
     archive = download(municipality["url"], cache_dir)
-    forward = Transformer.from_crs("EPSG:4326", f"EPSG:{municipality['epsg']}", always_xy=True).transform
-    projected = [forward(*point) for point in points]
-    area = box(min(x for x, _ in projected) - MARGIN_M, min(y for _, y in projected) - MARGIN_M,
-               max(x for x, _ in projected) + MARGIN_M, max(y for _, y in projected) + MARGIN_M)
-    cadastre = read_buildings(archive, area.bounds)
-    osm = {osm_id: transform(forward, shape(geometry)) for osm_id, geometry in dataset_footprints(dataset_dir).items()}
+    forward, bounds = projected_area(points, municipality["epsg"])
+    cadastre = read_buildings(archive, bounds)
+    osm = projected_footprints(dataset_dir, forward)
     pairs = match(osm, cadastre, min_iou)
     buildings = {}
     for osm_id, reference, iou in pairs:

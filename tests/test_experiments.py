@@ -13,8 +13,9 @@ from city_analyser.experiments.config import load_config
 from city_analyser.experiments.metrics import numeric_scores
 from city_analyser.experiments.report import build_report, to_markdown, write_report
 from city_analyser.experiments.runner import run_experiment
-from city_analyser.groundtruth import load_truth
-from city_analyser.groundtruth.catastro import building_type, match, read_buildings
+from city_analyser.groundtruth import bdnb, load_truth
+from city_analyser.groundtruth.catastro import building_type, read_buildings
+from city_analyser.groundtruth.matching import match
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
@@ -72,6 +73,77 @@ class CatastroTests(unittest.TestCase):
         self.assertIsNone(building_type("2_agriculture", 0))
 
 
+def bdnb_geopackage(path, groups):
+    """A GeoPackage with the BDNB table and spatial index ``read_buildings`` uses; ``groups`` maps ids to (shapely polygon, values)."""
+    import sqlite3
+    import struct
+
+    columns = [column for column in bdnb.COLUMNS if column not in ("batiment_groupe_id", "geom_groupe")]
+    connection = sqlite3.connect(path)
+    connection.execute(f"CREATE TABLE batiment_groupe_compile (fid INTEGER PRIMARY KEY, batiment_groupe_id TEXT, geom_groupe BLOB, {', '.join(columns)})")
+    connection.execute("CREATE VIRTUAL TABLE rtree_batiment_groupe_compile_geom_groupe USING rtree(id, minx, maxx, miny, maxy)")
+    for fid, (group, (polygon, values)) in enumerate(groups.items(), start=1):
+        west, south, east, north = polygon.bounds
+        # GeoPackage blob: magic, version, flags (little endian, xy envelope), SRS id, envelope, WKB.
+        blob = b"GP" + bytes([0, 0b011]) + struct.pack("<i", bdnb.EPSG) + struct.pack("<4d", west, east, south, north) + polygon.wkb
+        connection.execute(f"INSERT INTO batiment_groupe_compile VALUES (?, ?, ?, {', '.join('?' for _ in columns)})",
+                           (fid, group, blob, *(values.get(column) for column in columns)))
+        connection.execute("INSERT INTO rtree_batiment_groupe_compile_geom_groupe VALUES (?, ?, ?, ?, ?)", (fid, west, east, south, north))
+    connection.commit()
+    connection.close()
+    return path
+
+
+class BdnbTests(unittest.TestCase):
+    def test_reads_groups_in_the_area_through_the_spatial_index(self):
+        from shapely.geometry import box
+
+        with tempfile.TemporaryDirectory() as directory:
+            gpkg = bdnb_geopackage(Path(directory) / "bdnb.gpkg", {
+                "bdnb-bg-A": (box(0, 0, 10, 10), {"ffo_bat_mat_mur_txt": "PIERRE", "ffo_bat_nb_niveau": 6}),
+                "bdnb-bg-B": (box(95, 0, 110, 10), {"dpe_mix_arrete_materiaux_structure_mur_exterieur": "murs en béton banché"}),
+                "bdnb-bg-FAR": (box(9000, 9000, 9010, 9010), {}),
+            })
+            found = bdnb.read_buildings(gpkg, (-5, -5, 100, 100))
+        self.assertEqual(sorted(found), ["bdnb-bg-A", "bdnb-bg-B"])  # B overlaps the edge; FAR is outside
+        self.assertEqual(found["bdnb-bg-A"]["geometry"].area, 100)
+        self.assertEqual((found["bdnb-bg-A"]["ffo_bat_mat_mur_txt"], found["bdnb-bg-A"]["ffo_bat_nb_niveau"]), ("PIERRE", 6))
+
+    def test_wall_sources_translate_to_gem_only_when_they_agree(self):
+        self.assertEqual([bdnb.fiscal_family(value) for value in ("MEULIERE", "BRIQUES - PIERRE", "AGGLOMERE - BRIQUES", "BETON - PIERRE", "INDETERMINE", None)],
+                         ["stone", "mixed_masonry", None, None, None, None])
+        self.assertEqual([bdnb.dpe_family(value) for value in (
+            "murs en pierre de taille et moellons constitué d'un seul matériaux", "murs en briques pleines simples", "murs en béton banché",
+            "murs en béton de mâchefer", "murs en blocs de béton creux", "murs en pan de bois sans remplissage tout venant", "inconnu", None)],
+            ["stone", "brick", "cast_concrete", "concrete_block", "concrete_block", "wood", None, None])
+
+        def walls(fiscal, dpe):
+            values = bdnb.reference_values({"ffo_bat_mat_mur_txt": fiscal, "dpe_mix_arrete_materiaux_structure_mur_exterieur": dpe})
+            return values["wall_family"], values["material_agreement"], values["gem_material"], values["gem_llrs"]
+
+        self.assertEqual(walls("PIERRE", "murs en pierre de taille et moellons constitué d'un seul matériaux"), ("stone", "both", "MUR", "LWAL"))
+        # Brick in the tax files, stone for the assessor: both say unreinforced masonry.
+        self.assertEqual(walls("BRIQUES", "murs en pierre de taille et moellons constitué d'un seul matériaux"), ("stone", "both", "MUR", "LWAL"))
+        # Tax-file concrete may be a frame; the assessor's cast walls tell the system.
+        self.assertEqual(walls("BETON", "murs en béton banché"), ("cast_concrete", "both", "CR", "LWAL"))
+        self.assertEqual(walls("BETON", None), ("concrete", "fiscal", "CR", None))
+        self.assertEqual(walls("PIERRE", "murs en béton banché"), (None, "conflict", None, None))
+        self.assertEqual(walls(None, "murs en blocs de béton pleins"), ("concrete_block", "dpe", None, None))  # confined or not: unknown
+        self.assertEqual(walls("INDETERMINE", "inconnu"), (None, "none", None, None))
+
+    def test_storeys_need_consistent_sources_and_height(self):
+        self.assertEqual(bdnb.storeys(6, 6, 19.0, True), (6, "height_consistent"))
+        self.assertEqual(bdnb.storeys(6, 5, None, False), (6, "no_height"))
+        self.assertEqual(bdnb.storeys(6, 3, 19.0, True), (None, "sources_disagree"))
+        self.assertEqual(bdnb.storeys(2, None, 30.0, True), (None, "height_disagrees"))  # 15 m a storey
+        self.assertEqual(bdnb.storeys(2, None, 30.0, False), (2, "no_height"))  # an unreliable height is not a check
+        self.assertEqual(bdnb.storeys(None, None, 10.0, True), (None, "none"))
+        values = bdnb.reference_values({"ffo_bat_annee_construction": 1885, "usage_principal_bdnb_open": "Résidentiel collectif", "ffo_bat_nb_niveau": 5,
+                                        "bdtopo_bat_hauteur_mean": 9.0, "bdtopo_bat_max_hauteur": 17.4, "fiabilite_hauteur": "BONNE"})
+        # The mean, 9 m, would contradict five storeys; the tallest part does not.
+        self.assertEqual((values["construction_year"], values["building_type"], values["floors"], values["height_m"]), (1885, "apartments", 5, 17.4))
+
+
 class ExperimentTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -80,7 +152,7 @@ class ExperimentTests(unittest.TestCase):
         environment = patch.dict(os.environ, fixture.create_workspace(self.root))
         environment.start()
         self.addCleanup(environment.stop)
-        network = patch("city_analyser.building_analysis.urlopen", side_effect=AssertionError("network request"))
+        network = patch("city_analyser.osm_footprints.urlopen", side_effect=AssertionError("network request"))
         network.start()
         self.addCleanup(network.stop)
         from city_analyser.demo import prepare_demo
@@ -156,6 +228,42 @@ regional_guidance = false
         self.assertIn("| model-no-region |", markdown)
         folder = write_report(self.root / "data", config)
         self.assertTrue((folder / "report.html").read_text().startswith("<!doctype html>"))
+
+    def test_the_bdnb_reference_matches_footprints_and_scores_material_by_agreement(self):
+        from pyproj import Transformer
+        from shapely.geometry import shape
+        from shapely.ops import transform
+
+        from city_analyser.groundtruth.matching import dataset_footprints
+
+        forward = Transformer.from_crs("EPSG:4326", f"EPSG:{bdnb.EPSG}", always_xy=True).transform
+        footprints = {osm_id: transform(forward, shape(geometry)) for osm_id, geometry in dataset_footprints(self.dataset_dir).items()}
+        stone = "murs en pierre de taille et moellons constitué d'un seul matériaux"
+        groups = {
+            "bdnb-bg-1": (footprints["way/101"], {"ffo_bat_mat_mur_txt": "PIERRE", "dpe_mix_arrete_materiaux_structure_mur_exterieur": stone,
+                                                  "ffo_bat_nb_niveau": 3, "usage_principal_bdnb_open": "Résidentiel collectif"}),
+            "bdnb-bg-3": (footprints["way/103"].buffer(-0.5), {"ffo_bat_mat_mur_txt": "BETON", "dpe_mix_arrete_materiaux_structure_mur_exterieur": stone,
+                                                               "ffo_bat_nb_niveau": 5, "usage_principal_bdnb_open": "Tertiaire"}),
+            "bdnb-bg-far": (footprints["way/101"].buffer(1).difference(footprints["way/101"]), {"ffo_bat_mat_mur_txt": "BRIQUES"}),  # a ring: no overlap
+        }
+        gpkg = bdnb_geopackage(self.root / "bdnb.gpkg", groups)
+        with patch("city_analyser.groundtruth.bdnb.download", return_value=gpkg) as download:
+            result = bdnb.build_reference(self.root / "data", fixture.DATASET, self.root / "cache", department="75", log=lambda _: None)
+        self.assertEqual(download.call_args.args[0], "75")
+        self.assertEqual((result["match"]["matched"], result["material_agreement"]), (2, {"both": 1, "conflict": 1}))
+        self.assertEqual(result["buildings"]["way/101"]["reference"], "bdnb-bg-1")
+        truth = load_truth(self.dataset_dir, "bdnb")
+        self.assertEqual(truth["way/101"], {"gem_material": "MUR", "gem_llrs": "LWAL", "floors": 3, "building_type": "apartments",
+                                            "use": "Résidentiel collectif", "material_agreement": "both", "wall_family": "stone"})
+        self.assertEqual(truth["way/103"], {"floors": 5, "use": "Tertiaire", "material_agreement": "conflict"})  # no material when the sources disagree
+        path = self.root / "bdnb.toml"
+        path.write_text(f'name = "bdnb"\ndataset = "{fixture.DATASET}"\ntruth = ["bdnb"]\n\n[[runs]]\nid = "curated"\nkind = "saved"\nprovider = "vlm:simulated-demo"\n')
+        config = load_config(path)
+        run_experiment(self.root / "data", config, log=lambda _: None)
+        report = build_report(self.root / "data", config)
+        self.assertEqual(report["truth"]["bdnb"]["groups"], {"material from both sources": 1, "material from one source": 0, "residential": 1, "non-residential": 1})
+        self.assertEqual(report["runs"]["curated"]["scores"]["bdnb"]["gem_material"]["n"], 1)
+        self.assertIn("## Against bdnb (2 buildings)", to_markdown(report))
 
     def test_without_regional_guidance_the_prompt_has_only_the_general_rules(self):
         from city_analyser.attributes.vlm import build_prompt

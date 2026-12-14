@@ -16,6 +16,8 @@ from .runner import experiment_dir, run_predictions, select_buildings
 
 SOURCE_NOTES = {
     "catastro": "Spanish cadastre: storeys, year (may be a refurbishment) and use; nothing about the structure.",
+    "bdnb": ("French BDNB: wall material from the tax files and the energy assessments (as GEM material, and lateral system for "
+             "load-bearing walls), storeys, year and use. The two wall sources often disagree: those buildings have no material."),
     "evaluation_set": "Engineer labels from the same imagery: the only reference for the GEM structure.",
     "osm_tags": "OSM tags: sparse and noisy; the prior is built from them, so the prior's score here is not a measurement.",
 }
@@ -23,7 +25,12 @@ SOURCE_NOTES = {
 # Reference sources whose records carry a use, split into groups scored apart: a cathedral's
 # cadastral year and storeys do not measure the same thing as an apartment block's.
 GROUPS = {"catastro": {"residential": lambda record: str(record.get("use") or "").startswith("1_"),
-                       "non-residential": lambda record: bool(record.get("use")) and not str(record["use"]).startswith("1_")}}
+                       "non-residential": lambda record: bool(record.get("use")) and not str(record["use"]).startswith("1_")},
+          # Material confirmed by both wall sources, or told by one only (the other silent).
+          "bdnb": {"material from both sources": lambda record: record.get("material_agreement") == "both",
+                   "material from one source": lambda record: record.get("material_agreement") in {"fiscal", "dpe"},
+                   "residential": lambda record: str(record.get("use") or "").startswith("Résidentiel"),
+                   "non-residential": lambda record: bool(record.get("use")) and not str(record["use"]).startswith("Résidentiel")}}
 
 
 def answered(predictions: dict[str, dict[str, Any]], attribute: str) -> set[str]:
