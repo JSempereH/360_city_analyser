@@ -30,10 +30,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from ..mask_quality import REASONS
 from .fusion import DEFAULT_MIN_SHARE, fuse_categorical, fuse_numeric
 from .models import BuildingAttributes, abstain_categorical, abstain_numeric
 from .regional import GUIDANCE_VERSION, guidance_for
-from .taxonomy import BUILDING_TYPES, CATEGORICAL_ATTRIBUTES, GEM_LLRS, GEM_MATERIALS, SURFACE_MATERIALS, TAXONOMY_VERSION
+from .taxonomy import (
+    BUILDING_TYPES,
+    CATEGORICAL_ATTRIBUTES,
+    GEM_LLRS,
+    GEM_MATERIALS,
+    SURFACE_MATERIALS,
+    TAXONOMY_VERSION,
+)
 
 # Bump when the prompt or the parsing changes: it is part of every result's input fingerprint.
 PROMPT_VERSION = 4
@@ -103,7 +111,6 @@ def build_prompt(context: str | None = None, region: str | None = None) -> str:
 @dataclass(frozen=True)
 class Crop:
     """One image of a building, with the weight its ranking gives it, a reference for the report and the prompt context."""
-
     image: bytes
     weight: float
     reference: dict[str, Any]
@@ -211,8 +218,6 @@ NO_CLEAN_VIEW = "no clean view"
 def no_clean_view_result(building_id: str, provider: str, set_aside: Sequence[dict[str, Any]]) -> BuildingAttributes:
     """The model's result for a building whose every view was set aside (see building_inspection.crops): it abstains
     on every attribute and says why, so an older answer read from a bad mask is not left standing."""
-    from ..mask_quality import REASONS
-
     reasons = sorted({reason for view in set_aside for reason in view.get("reasons", [])})
     why = f"{NO_CLEAN_VIEW}: " + "; ".join(REASONS.get(reason, reason) for reason in reasons)
     predictions: dict[str, Any] = {attribute: abstain_categorical(attribute, provider, why) for attribute in CATEGORICAL_ATTRIBUTES}

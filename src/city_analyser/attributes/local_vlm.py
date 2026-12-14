@@ -16,6 +16,8 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from .vlm import MAX_ANSWER_TOKENS, Message, user_message
 
 # Apache-2.0, about 9 GB in fp16: fits a 16 GB T4 next to the analysis models.
@@ -94,8 +96,6 @@ class TransformersVLM:
             raise RuntimeError(f"{self.model_id} failed: {type(failure[0]).__name__}: {failure[0]}") from failure[0]
 
     def _conversation(self, messages: Sequence[Message]) -> list[dict[str, Any]]:
-        from PIL import Image
-
         converted = []
         for message in messages:
             content = message["content"]

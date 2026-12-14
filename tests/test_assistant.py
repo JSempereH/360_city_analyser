@@ -6,8 +6,6 @@ import threading
 import unittest
 import urllib.request
 import zipfile
-
-from city_analyser.building_analysis import load_analysis
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -16,7 +14,15 @@ from city_analyser.attributes.assistant import chat_messages, record_summary
 from city_analyser.attributes.cli import model_settings_from_environment
 from city_analyser.attributes.regional import guidance_for, region_at
 from city_analyser.attributes.review import ReviewError, save_review
-from city_analyser.attributes.vlm import PROMPT, Crop, OpenAICompatibleClient, VLMProvider, build_prompt, visible_reasoning
+from city_analyser.attributes.vlm import (
+    PROMPT,
+    Crop,
+    OpenAICompatibleClient,
+    VLMProvider,
+    build_prompt,
+    visible_reasoning,
+)
+from city_analyser.building_analysis import load_analysis
 from city_analyser.results import export_results, import_results
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
@@ -150,7 +156,7 @@ class WorkspaceTests(unittest.TestCase):
         environment = patch.dict(os.environ, fixture.create_workspace(self.root))
         environment.start()
         self.addCleanup(environment.stop)
-        network = patch("city_analyser.building_analysis.urlopen", side_effect=AssertionError("network request"))
+        network = patch("city_analyser.osm_footprints.urlopen", side_effect=AssertionError("network request"))
         network.start()
         self.addCleanup(network.stop)
         self.dataset_dir = self.root / "data" / fixture.DATASET

@@ -24,10 +24,23 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .attributes.cli import load_crops, osm_tags, predict_prior, read_attributes, write_attributes
+from PIL import Image
+
+from .analysis_cache import atomic_write_bytes
+from .attributes.cli import (
+    load_crops,
+    osm_tags,
+    predict_prior,
+    read_attributes,
+    write_attributes,
+)
 from .attributes.vlm import VLMProvider
-from .building_analysis import ANALYSIS_VERSION, panorama_analysis_files
+from .building_analysis import ANALYSIS_VERSION, mask_png, panorama_analysis_files
 from .building_inspection.crops import analyzed_building_ids, export_building_crops
+from .datasets import dataset_manifest
+from .mask_quality import SLIVER_SCORE
+from .multi_view_analysis import panorama_coordinates
+from .osm_footprints import nearby_buildings
 
 SIMULATED_PROVIDER = "vlm:simulated-demo"
 
@@ -170,8 +183,6 @@ def copy_dataset(data_root: Path, source: str, target: str) -> Path:
 
 
 CURATION_FILE = "curation.json"
-# Ranking score below which a view shows too little of the facade to judge storeys or structure.
-SLIVER_SCORE = 0.03
 SLIVER_OBSERVATION = ("Only a narrow sliver of this facade is visible from the captured positions, partly hidden by the buildings "
                       "in front; storeys and structure cannot be judged from it.")
 CURATED_PROVIDER = "vlm:curated-demo"
@@ -202,9 +213,6 @@ def small_views(dataset_dir: Path, min_pixels: int) -> list[dict[str, Any]]:
 
 def _record_from_osm(dataset_dir: Path, image_id: str, building_id: str) -> dict[str, Any]:
     """An analysis building record for an OSM footprint near the panorama, as the association writes them."""
-    from .building_analysis import nearby_buildings
-    from .multi_view_analysis import panorama_coordinates
-
     manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     image = next(item for item in manifest["images"] if str(item.get("id")) == image_id)
     longitude, latitude = panorama_coordinates(image)
@@ -245,12 +253,9 @@ def apply_mask_curation(dataset_dir: Path, edits: list[dict[str, Any]]) -> list[
     are recounted and the artifact hashes rewritten, so the analysis stays valid.
     """
     import hashlib
-    import io
 
     import numpy as np
-    from PIL import Image
 
-    from .analysis_cache import atomic_write_bytes
 
     done = []
     for image_id in sorted({str(edit["image"]) for edit in edits}):
@@ -343,22 +348,19 @@ def apply_mask_curation(dataset_dir: Path, edits: list[dict[str, Any]]) -> list[
             else:
                 raise ValueError(f"unknown mask edit {edit}")
         for key, suffix in (("id_mask", "ids"), ("facade_mask", "facades")):
-            buffer = io.BytesIO()
-            Image.fromarray(masks[key].astype("uint16")).save(buffer, format="PNG")
-            atomic_write_bytes(dataset_dir / "analysis" / f"{image_id}-{suffix}.png", buffer.getvalue())
-            metadata["artifact_sha256"][key] = hashlib.sha256(buffer.getvalue()).hexdigest()
+            encoded = mask_png(masks[key])
+            atomic_write_bytes(dataset_dir / "analysis" / f"{image_id}-{suffix}.png", encoded)
+            metadata["artifact_sha256"][key] = hashlib.sha256(encoded).hexdigest()
         for ordinal, record in list(metadata["building_ids"].items()):
             record["pixels"] = int((masks["id_mask"] == int(ordinal)).sum())
             record["inferred_pixels"] = int((masks["facade_mask"] == int(ordinal)).sum())
             if not record["pixels"] and not record["inferred_pixels"]:
                 del metadata["building_ids"][ordinal]
-        metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        atomic_write_bytes(metadata_path, (json.dumps(metadata, indent=2) + "\n").encode("utf-8"))
     return done
 
 
 def prepare_demo(data_root: Path, dataset_id: str, *, per_building: int = 3, force: bool = False, log: Any = print) -> dict[str, Any]:
-    from .local_viewer import dataset_manifest
-
     dataset_dir = (data_root / dataset_id).resolve()
     manifest = dataset_manifest(data_root, dataset_id)
     curation_path = dataset_dir / CURATION_FILE
@@ -372,8 +374,6 @@ def prepare_demo(data_root: Path, dataset_id: str, *, per_building: int = 3, for
     # "tour": the presentation's route, [{"building", "image"}] in walking order; without it the tour follows the panoramas.
     tour_path = dataset_dir / "tour.json"
     if curation.get("tour"):
-        from .analysis_cache import atomic_write_bytes
-
         atomic_write_bytes(tour_path, (json.dumps(curation["tour"], indent=2) + "\n").encode("utf-8"))
     else:
         tour_path.unlink(missing_ok=True)

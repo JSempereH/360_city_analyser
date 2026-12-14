@@ -9,9 +9,14 @@ abstains instead of receiving a label.
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from collections.abc import Sequence
 
-from .models import CategoricalPrediction, NumericPrediction, abstain_categorical, abstain_numeric
+from .models import (
+    CategoricalPrediction,
+    NumericPrediction,
+    abstain_categorical,
+    abstain_numeric,
+)
 
 DEFAULT_MIN_VIEWS = 1
 DEFAULT_MIN_SHARE = 0.5

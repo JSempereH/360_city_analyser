@@ -13,17 +13,33 @@ from typing import Any
 from shapely.geometry import shape
 
 from ..analysis_cache import atomic_write_bytes
-from ..building_analysis import ANALYSIS_VERSION, nearby_buildings
-from ..building_inspection.crops import analyzed_building_ids, crops_directory, export_building_crops, set_aside_views
-from ..building_inspection.evidence import BuildingEvidenceNotFound, collect_building_evidence
-from ..building_inspection.reporting import _building_parts
+from ..building_analysis import ANALYSIS_VERSION
+from ..building_inspection.crops import (
+    analyzed_building_ids,
+    crops_directory,
+    export_building_crops,
+    set_aside_views,
+)
+from ..building_inspection.evidence import (
+    BuildingEvidenceNotFound,
+    collect_building_evidence,
+)
+from ..building_inspection.reporting import building_parts
+from ..datasets import dataset_manifest
 from ..multi_view_analysis import panorama_coordinates
+from ..osm_footprints import nearby_buildings
+from .geometry import WindowDetector, building_geometry, dataset_measurements
+from .local_vlm import DEFAULT_MODEL, DTYPES, TransformersVLM
 from .models import BuildingAttributes
 from .prior import osm_prior
 from .regional import region_at
-from .vlm import Crop, OpenAICompatibleClient, VLMProvider, inputs_fingerprint, no_clean_view_result
-
-PRIOR_PROVIDER = "osm-tag-prior"
+from .vlm import (
+    Crop,
+    OpenAICompatibleClient,
+    VLMProvider,
+    inputs_fingerprint,
+    no_clean_view_result,
+)
 
 
 def provider_slug(provider: str) -> str:
@@ -32,7 +48,7 @@ def provider_slug(provider: str) -> str:
 
 
 def attributes_path(dataset_dir: Path, building_id: str, provider: str) -> Path:
-    return dataset_dir / "attributes" / Path(*_building_parts(building_id)) / f"attributes-{provider_slug(provider)}.json"
+    return dataset_dir / "attributes" / Path(*building_parts(building_id)) / f"attributes-{provider_slug(provider)}.json"
 
 
 def read_attributes(dataset_dir: Path, building_id: str, provider: str) -> dict[str, Any] | None:
@@ -144,7 +160,6 @@ def predict_vlm(
 @dataclass(frozen=True)
 class ModelSettings:
     """Which vision-language model to use and how to reach it; the same for the CLI, the survey and the viewer."""
-
     backend: str
     model: str
     url: str | None = None
@@ -165,8 +180,6 @@ class ModelSettings:
                 raise ValueError("the openai backend needs a server URL (--vlm-url or ATTRIBUTES_VLM_URL)")
             return OpenAICompatibleClient(self.url, self.model, self.token, options=self.options)
         if self.backend == "transformers":
-            from .local_vlm import TransformersVLM
-
             return TransformersVLM(self.model, cache_dir=self.cache_dir, dtype=self.dtype, batch_size=self.batch_size)
         raise ValueError(f"unknown model backend {self.backend!r}")
 
@@ -185,8 +198,6 @@ def _options(text: str | None) -> dict[str, Any]:
 
 def model_settings_from_environment(model_root: Path | None = None) -> ModelSettings | None:
     """The viewer's assistant model, from ATTRIBUTES_VLM_*; ``None`` when none is configured."""
-    from .local_vlm import DEFAULT_MODEL
-
     url, backend = os.environ.get("ATTRIBUTES_VLM_URL"), os.environ.get("ATTRIBUTES_VLM_BACKEND")
     if not url and not backend:
         return None
@@ -205,8 +216,6 @@ def model_settings_from_args(args: argparse.Namespace) -> ModelSettings:
 
 
 def add_vlm_arguments(parser: argparse.ArgumentParser) -> None:
-    from .local_vlm import DEFAULT_MODEL, DTYPES
-
     group = parser.add_argument_group("vision-language model")
     group.add_argument(
         "--vlm-backend", choices=("transformers", "openai"), default=os.environ.get("ATTRIBUTES_VLM_BACKEND", "openai" if os.environ.get("ATTRIBUTES_VLM_URL") else "transformers"),
@@ -227,13 +236,13 @@ def main() -> None:
     parser.add_argument("dataset", help="dataset directory name under --data-root")
     parser.add_argument("--data-root", type=Path, default=Path("data"))
     parser.add_argument("--model-root", type=Path, default=Path("models"), help="where the transformers backend keeps model weights")
-    parser.add_argument("--provider", choices=("prior", "vlm"), default="prior")
+    parser.add_argument("--provider", choices=("prior", "geometry", "vlm"), default="prior", help="prior: OSM tags; geometry: height and storeys measured from the analysis, no model; vlm: a vision-language model")
+    parser.add_argument("--windows", action="store_true", help="geometry provider: count storeys from window rows found by Grounding DINO on metric facade orthophotos (the instance stage's detector; CPU is enough)")
     parser.add_argument("--building", action="append", help="OSM ID (way/123); default: every analyzed building")
     parser.add_argument("--per-building", type=int, default=3, help="crops per building for the vlm provider")
     parser.add_argument("--force", action="store_true", help="ask the model again even when a building's crops did not change")
     add_vlm_arguments(parser)
     args = parser.parse_args()
-    from ..local_viewer import dataset_manifest
 
     try:
         manifest = dataset_manifest(args.data_root, args.dataset)
@@ -253,6 +262,16 @@ def main() -> None:
     images_by_id = {str(image["id"]): image for image in manifest["images"] if isinstance(image, dict) and "id" in image}
     counts: dict[str, int] = {}
     abstained = 0
+    if args.provider == "geometry":
+        detector = WindowDetector(args.model_root) if args.windows else None
+        measured = dataset_measurements(dataset_dir, manifest, windows=detector)
+        for building_id in buildings:
+            entry = measured.get(building_id, {"heights": [], "storeys": [], "windows": []})
+            result = building_geometry(building_id, entry["heights"], entry["storeys"], entry.get("windows"))
+            write_attributes(dataset_dir, result)
+            abstained += sum(prediction.abstained for prediction in result.predictions.values())
+            counts["written"] = counts.get("written", 0) + 1
+        buildings = []
     for building_id in buildings:
         if provider is None:
             status = predict_prior(dataset_dir, manifest, building_id)
@@ -266,7 +285,7 @@ def main() -> None:
                 abstained += sum(prediction.abstained for prediction in result.predictions.values())
         counts[status] = counts.get(status, 0) + 1
     summary = ", ".join(f"{count} {status.replace('_', ' ')}" for status, count in sorted(counts.items()))
-    print(f"{len(buildings)} buildings under {dataset_dir / 'attributes'}: {summary or 'none'}; {abstained} attribute abstentions in new answers")
+    print(f"{sum(counts.values())} buildings under {dataset_dir / 'attributes'}: {summary or 'none'}; {abstained} attribute abstentions in new answers")
 
 
 if __name__ == "__main__":

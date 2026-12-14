@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from city_analyser.attributes.vlm import VLMProvider
+from city_analyser.datasets import dataset_manifest
 from city_analyser.survey import plan_tiles, run_survey, survey_state_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
@@ -48,7 +49,7 @@ class SurveyWorkspace(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         # Footprints and tags come from the fixture's OSM cache: any network request is a bug.
-        network = patch("city_analyser.building_analysis.urlopen", side_effect=AssertionError("network request"))
+        network = patch("city_analyser.osm_footprints.urlopen", side_effect=AssertionError("network request"))
         network.start()
         self.addCleanup(network.stop)
         self.calls = []
@@ -167,7 +168,7 @@ class ReviewTests(SurveyWorkspace):
         self.dataset_dir = self.root / "data" / fixture.DATASET
 
     def test_a_review_wins_keeps_earlier_attributes_and_can_be_withdrawn(self):
-        from city_analyser.attributes.review import ReviewError, review_history, save_review
+        from city_analyser.attributes.review import REVIEW_LOG, ReviewError, save_review
 
         card = save_review(self.dataset_dir, fixture.DATASET, "way/101", {"reviewer": "Ana", "note": "thick walls", "values": {"gem_material": "MUR", "gem_llrs": "LWAL"}})
         self.assertEqual(card["gem"]["string"], "MUR/LWAL/HEX:3")
@@ -183,12 +184,50 @@ class ReviewTests(SurveyWorkspace):
                 save_review(self.dataset_dir, fixture.DATASET, "way/101", bad)
         card = save_review(self.dataset_dir, fixture.DATASET, "way/101", {"reviewer": "Ben", "action": "withdraw"})
         self.assertEqual((card["review"], card["gem"]["string"]), (None, "CR/LFINF/HEX:3"))
-        self.assertEqual([entry["action"] for entry in review_history(self.dataset_dir, "way/101")], ["review", "review", "withdraw"])
+        log = (self.dataset_dir / "attributes" / "way" / "101" / REVIEW_LOG).read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line)["action"] for line in log], ["review", "review", "withdraw"])
         with self.assertRaises(ReviewError):
             save_review(self.dataset_dir, fixture.DATASET, "way/999", {"reviewer": "Ana", "values": {"gem_material": "CR"}})
 
+    def test_each_attribute_keeps_who_decided_it_and_only_labels_are_ground_truth(self):
+        from city_analyser.attributes.review import save_review
+        from city_analyser.groundtruth import load_truth
+
+        save_review(self.dataset_dir, fixture.DATASET, "way/101", {"reviewer": "Ana", "evaluation": True, "values": {"gem_material": "MUR", "gem_llrs": "LWAL"}})
+        card = save_review(self.dataset_dir, fixture.DATASET, "way/101", {"reviewer": "Ben", "note": "counted twice", "values": {"floors": 4}})
+        decisions = {name: (item["reviewer"], item["evaluation"]) for name, item in card["review"]["attributes"].items()}
+        self.assertEqual(decisions, {"gem_material": ("Ana", True), "gem_llrs": ("Ana", True), "floors": ("Ben", False)})
+        self.assertEqual(card["review"]["reviewer"], "Ben")  # the latest decision
+        # Ben's correction is not a label, and it did not turn Ana's labels into corrections.
+        self.assertEqual(load_truth(self.dataset_dir, "evaluation_set"), {"way/101": {"gem_material": "MUR", "gem_llrs": "LWAL"}})
+        save_review(self.dataset_dir, fixture.DATASET, "way/101", {"reviewer": "Ben", "values": {"gem_llrs": "LFINF"}})
+        self.assertEqual(load_truth(self.dataset_dir, "evaluation_set"), {"way/101": {"gem_material": "MUR"}})
+
+    def test_a_blind_card_shows_the_views_but_no_answer(self):
+        from city_analyser.attributes.card import blind_card, building_card
+        from city_analyser.attributes.review import save_review
+
+        save_review(self.dataset_dir, fixture.DATASET, "way/101", {"reviewer": "Ana", "note": "thick walls", "values": {"floors": 3}})
+        card = building_card(self.dataset_dir, fixture.DATASET, "way/101", with_references=True)
+        blind = blind_card(card)
+        self.assertTrue(blind["blind"])
+        self.assertEqual((blind["attributes"], blind["observations"], blind["providers"], blind["model"], blind["gem"]["string"]), ({}, [], [], None, None))
+        self.assertEqual(blind["gem"]["codes"], card["gem"]["codes"])  # the form's choices
+        self.assertEqual([view["crop_url"] for view in blind["views"]], [view["crop_url"] for view in card["views"]])
+        self.assertTrue(blind["views"] and all("answer" not in view and "reasoning" not in view for view in blind["views"]))
+        self.assertNotIn("references", blind)
+        self.assertEqual(blind["review"]["attributes"]["floors"]["reviewer"], "Ana")
+        # Apart from the form's choices, no value appears anywhere: not the model's CR, nor the earlier reviewer's note.
+        text = json.dumps({key: value for key, value in blind.items() if key not in ("gem", "classes")})
+        self.assertNotIn('"CR"', text)
+        self.assertNotIn("thick walls", text)
+
     def test_the_summary_flags_answers_worth_a_reviewer_and_drops_reviewed_ones(self):
-        from city_analyser.attributes.review import attribute_summary, attributes_signature, save_review
+        from city_analyser.attributes.review import (
+            attribute_summary,
+            attributes_signature,
+            save_review,
+        )
 
         before = attributes_signature(self.dataset_dir)
         summary = attribute_summary(self.dataset_dir, fixture.DATASET)
@@ -217,6 +256,56 @@ class ReviewTests(SurveyWorkspace):
         self.assertEqual(rows["way/101"]["floors"], "3.0")  # the OSM tag wins over the model's 4
         self.assertEqual(rows["way/102"]["gem_taxonomy"], "MCF/LFINF/HEX:4")
 
+    def test_the_dataset_report_counts_what_the_card_shows_and_scores_the_model_on_blind_labels(self):
+        from city_analyser.attributes.review import save_review
+        from city_analyser.building_table import (
+            _current_analyses,
+            build_rows,
+            collect_buildings,
+            coverage_report,
+            export_buildings,
+        )
+        from city_analyser.dataset_report import (
+            render_report,
+            report_data,
+            wilson_interval,
+        )
+
+        # The cadastre exists for evaluation; the report must not show it.
+        (self.dataset_dir / "groundtruth").mkdir()
+        (self.dataset_dir / "groundtruth" / "catastro.json").write_text(json.dumps({"buildings": {"way/101": {"floors": 9, "reference": "CADASTRE-REF-1"}}}))
+        save_review(self.dataset_dir, fixture.DATASET, "way/101", {"reviewer": "Ana", "evaluation": True, "values": {"gem_material": "CR", "gem_llrs": "LWAL"}})
+        save_review(self.dataset_dir, fixture.DATASET, "way/102", {"reviewer": "Ana", "values": {"floors": 6}})  # a correction, not a label
+        result = export_buildings(self.root / "data", fixture.DATASET, use_index=False, output_dir=self.root / "export")
+        self.assertIn("report.html", result["files"])
+        manifest = json.loads((self.root / "export" / "export-manifest.json").read_text())
+        self.assertIn("report.html", manifest["files"])
+
+        images = [image for image in dataset_manifest(self.root / "data", fixture.DATASET)["images"] if image.get("local_file")]
+        analyses, counts = _current_analyses(self.root / "data", fixture.DATASET, images, False)
+        rows = build_rows(collect_buildings(analyses, 0.005))
+        coverage = coverage_report(fixture.DATASET, rows, counts, len(images), None, 0.005)
+        data = report_data(self.root / "data", fixture.DATASET, rows, coverage, images, analyses, "2026-12-13T10:00:00Z")
+        self.assertEqual(data["figures"]["described"], len(rows))
+        self.assertEqual((data["figures"]["reviewed"], data["figures"]["labeled"]), (2, 1))
+        sources = {item["label"]: item["count"] for item in data["structure"]["sources"]["gem_material"]}
+        self.assertEqual(sources.get("Engineer review"), 1)
+        self.assertEqual(sum(item["count"] for item in data["structure"]["gem_material"]), len(rows))
+        # The fake model answers CR/LFINF everywhere: it agrees with Ana's material and not with her lateral system.
+        accuracy = {row["attribute"]: row for row in data["accuracy"]["rows"]}
+        self.assertEqual((accuracy["gem_material"]["value"], accuracy["gem_llrs"]["value"]), (1.0, 0.0))
+        self.assertNotIn("floors", accuracy)  # the correction of way/102 is not a label
+        self.assertEqual(accuracy["gem_material"]["interval"], wilson_interval(1, 1))
+        page = render_report(data)
+        for section in ("Coverage", "Structure", "Model accuracy against blind engineer labels", "Answers to check", "Provenance"):
+            self.assertIn(f"<h2>{section}</h2>", page)
+        for reference in ("CADASTRE-REF-1", "Cadastre", "catastro"):
+            self.assertNotIn(reference, page)
+        self.assertEqual(page.count("<path "), len([row for row in rows if row["_geometry"]]))
+        self.assertEqual(wilson_interval(0, 0), None)
+        low, high = wilson_interval(8, 10)
+        self.assertTrue(0.44 < low < 0.5 and 0.94 < high < 0.98)
+
     def test_the_viewer_serves_the_summary_and_saves_reviews(self):
         from city_analyser.local_viewer import ViewerServer
 
@@ -241,6 +330,12 @@ class ReviewTests(SurveyWorkspace):
             post("/way/102", {"reviewer": "Ana", "values": {"gem_llrs": "frame"}})
         self.assertEqual(rejected.exception.code, 400)
         rejected.exception.close()
+        # Blind labeling: neither the card nor the answer to a saved label carries a value, nor the cadastre.
+        with urllib.request.urlopen(base + "/way/102?blind=1&references=1", timeout=10) as response:
+            blind = json.load(response)
+        self.assertEqual((blind["blind"], blind["attributes"], "references" in blind), (True, {}, False))
+        card = post("/way/102?blind=1", {"reviewer": "Ana", "evaluation": True, "values": {"floors": 4}})
+        self.assertEqual((card["blind"], card["attributes"], card["review"]["attributes"]["floors"]["evaluation"]), (True, {}, True))
 
 
 if __name__ == "__main__":

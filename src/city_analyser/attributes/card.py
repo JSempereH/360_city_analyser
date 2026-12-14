@@ -13,8 +13,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ..building_inspection.reporting import _building_parts
-from .taxonomy import ALL_ATTRIBUTES, BUILDING_TYPES, GEM_LLRS, GEM_MATERIALS, GEM_TAXONOMY_VERSION, SURFACE_MATERIALS, TAXONOMY_VERSION, gem_taxonomy_string
+from ..building_inspection.crops import set_aside_views
+from ..building_inspection.reporting import building_parts
+from ..mask_quality import REASONS
+from .taxonomy import (
+    ALL_ATTRIBUTES,
+    BUILDING_TYPES,
+    GEM_LLRS,
+    GEM_MATERIALS,
+    GEM_TAXONOMY_VERSION,
+    SURFACE_MATERIALS,
+    TAXONOMY_VERSION,
+    gem_taxonomy_string,
+)
 
 CARD_VERSION = 2
 MAX_ALTERNATIVES = 2
@@ -52,6 +63,49 @@ def references(dataset_dir: Path, building_id: str) -> dict[str, Any]:
     }}
 
 
+REVIEW_FIELDS = ("reviewer", "note", "reviewed_at", "evaluation")
+
+
+def review_provenance(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Who reviewed each attribute of a ``human-review`` payload, when, and whether as an evaluation label.
+
+    A partial review keeps the attributes reviewed earlier, possibly by someone else, so the run's
+    reviewer is only the latest one; ``run["attributes"]`` records each attribute's own decision.
+    """
+    run = payload.get("run") or {}
+    recorded = run.get("attributes") or {}
+    return {
+        attribute: recorded.get(attribute) or {key: run.get(key) for key in REVIEW_FIELDS}
+        for attribute in payload.get("predictions") or {}
+    }
+
+
+# What a blind card keeps: the imagery and the choices, not any provider's answer (see blind_card).
+BLIND_FIELDS = ("card_version", "taxonomy_version", "building", "classes", "best_image", "view_errors", "set_aside", "no_clean_view")
+
+
+def blind_card(card: dict[str, Any]) -> dict[str, Any]:
+    """The card for labeling an evaluation set: views and classes, without any provider's values.
+
+    A label made after seeing the model's answer tends to agree with it, and scoring the model against
+    such labels overstates its accuracy. So the reviewer sees the crops and their framing, not the
+    model's, OSM's or another reviewer's values, notes or observations, nor the cadastre.
+    """
+    review = card.get("review")
+    return {
+        **{key: card[key] for key in BLIND_FIELDS if key in card},
+        "blind": True,
+        "gem": {**card["gem"], "string": None, "complete": False},
+        "providers": [], "attributes": {}, "observations": [], "model": None,
+        "views": [{key: value for key, value in view.items() if key not in ("answer", "reasoning")} for view in card.get("views", [])],
+        "review": {
+            "reviewed_at": review.get("reviewed_at"),
+            "attributes": {name: {"reviewer": item.get("reviewer"), "reviewed_at": item.get("reviewed_at"), "evaluation": item.get("evaluation")}
+                           for name, item in (review.get("attributes") or {}).items()},
+        } if review else None,
+    }
+
+
 def _summary(prediction: dict[str, Any], provider: str) -> dict[str, Any]:
     summary: dict[str, Any] = {"provider": provider, "source": prediction.get("source"), "abstained": bool(prediction.get("abstained")), "reason": prediction.get("reason")}
     if prediction.get("type") == "numeric":
@@ -82,9 +136,6 @@ def _load(directory: Path, building_id: str) -> list[tuple[float, dict[str, Any]
 
 
 def _set_aside(dataset_dir: Path, building_id: str) -> list[dict[str, Any]]:
-    from ..building_inspection.crops import set_aside_views
-    from ..mask_quality import REASONS
-
     return [
         {"image_id": view.get("image_id"), "reasons": list(view.get("reasons", [])),
          "why": "; ".join(REASONS.get(reason, reason) for reason in view.get("reasons", []))}
@@ -98,11 +149,13 @@ def building_card(dataset_dir: Path, dataset_id: str, building_id: str, *, with_
     ``with_references`` adds the reference data (the cadastre) for evaluation. It is off by
     default: the analysis works without reference data, so the viewer shows it only when asked.
     """
-    loaded = _load(dataset_dir / "attributes" / Path(*_building_parts(building_id)), building_id)
+    loaded = _load(dataset_dir / "attributes" / Path(*building_parts(building_id)), building_id)
     if not loaded:
         return None
-    # Reviews, then OSM tags, then models, newest first: the order in which a value is preferred.
-    rank = {"human-review": 0, "osm-tag-prior": 1}
+    # Reviews, then OSM tags, then models (newest first), then the geometric measurement: the order in which a
+    # value is preferred. The measurement scores below the model on storeys (docs/deterministic-attributes.md),
+    # so it fills a value only when no model answered; it stays in "others" otherwise.
+    rank = {"human-review": 0, "osm-tag-prior": 1, "image-geometry": 3}
     loaded.sort(key=lambda item: (rank.get(str(item[1].get("provider")), 2), -item[0], str(item[1].get("provider"))))
     attributes: dict[str, Any] = {}
     for attribute in ALL_ATTRIBUTES:
@@ -129,7 +182,8 @@ def building_card(dataset_dir: Path, dataset_id: str, building_id: str, *, with_
                 "crop_url": f"/data/{quote(dataset_id, safe='')}/{quote(crop)}" if isinstance(crop, str) and crop.startswith("crops/") else None,
             })
     observations.sort(key=lambda item: (item["rank"] is None, item["rank"] or 0))
-    review = next((payload.get("run") for _, payload in loaded if payload.get("provider") == "human-review"), None)
+    reviewed = next((payload for _, payload in loaded if payload.get("provider") == "human-review"), None)
+    review = {**{key: (reviewed.get("run") or {}).get(key) for key in REVIEW_FIELDS}, "attributes": review_provenance(reviewed)} if reviewed else None
     model = next((payload for _, payload in loaded if str(payload.get("provider", "")).startswith("vlm:")), None)
     views = sorted((model or {}).get("evidence") or [], key=lambda view: (view.get("rank") is None, view.get("rank") or 0))
     known = {name: entry.get("value") for name, entry in attributes.items() if not entry.get("abstained")}
@@ -161,9 +215,9 @@ def building_card(dataset_dir: Path, dataset_id: str, building_id: str, *, with_
     return {
         "card_version": CARD_VERSION, "taxonomy_version": TAXONOMY_VERSION, "building": building_id, "gem": gem,
         "providers": [str(payload.get("provider")) for _, payload in loaded],
-        "rule": "A review wins, then an OpenStreetMap tag, then the newest model answer.",
+        "rule": "A review wins, then an OpenStreetMap tag, then the newest model answer, then the geometric measurement.",
         "attributes": attributes, "observations": observations,
-        "review": {key: review.get(key) for key in ("reviewer", "note", "reviewed_at", "evaluation")} if review else None,
+        "review": review,
         "best_image": views[0].get("image_id") if views else None,
         "view_errors": sum("error" in view for view in views),
         "model": (model or {}).get("provider"),

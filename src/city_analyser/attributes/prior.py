@@ -6,10 +6,24 @@ tag is an abstention, never a guess.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
-from .models import BuildingAttributes, CategoricalPrediction, NumericPrediction, abstain_categorical, abstain_numeric
-from .taxonomy import BUILDING_TYPES, SURFACE_MATERIALS, floors_from_osm, material_from_osm, type_from_osm, year_from_osm
+from .models import (
+    BuildingAttributes,
+    CategoricalPrediction,
+    NumericPrediction,
+    abstain_categorical,
+    abstain_numeric,
+)
+from .taxonomy import (
+    BUILDING_TYPES,
+    SURFACE_MATERIALS,
+    floors_from_osm,
+    material_from_osm,
+    type_from_osm,
+    year_from_osm,
+)
 
 SOURCE = "osm_tag"
 

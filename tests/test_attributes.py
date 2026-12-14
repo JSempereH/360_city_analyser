@@ -7,13 +7,40 @@ from pathlib import Path
 from unittest.mock import patch
 
 from city_analyser.attributes.card import building_card
-from city_analyser.attributes.cli import attributes_path, capture_context, load_crops, osm_tags, predict_vlm, write_attributes
+from city_analyser.attributes.cli import (
+    attributes_path,
+    capture_context,
+    load_crops,
+    osm_tags,
+    predict_vlm,
+    write_attributes,
+)
 from city_analyser.attributes.fusion import fuse_categorical, fuse_numeric
 from city_analyser.attributes.prior import osm_prior
-from city_analyser.attributes.taxonomy import BUILDING_TYPES, GEM_LLRS, GEM_MATERIALS, floors_from_osm, gem_taxonomy_string, material_from_osm, type_from_osm, year_from_osm
-from city_analyser.attributes.vlm import PROMPT, Crop, OpenAICompatibleClient, VLMProvider, build_prompt, inputs_fingerprint, parse_answer, view_votes
-from city_analyser.building_inspection.crops import crops_directory
-from city_analyser.building_inspection.crops import export_building_crops
+from city_analyser.attributes.taxonomy import (
+    BUILDING_TYPES,
+    GEM_LLRS,
+    GEM_MATERIALS,
+    floors_from_osm,
+    gem_taxonomy_string,
+    material_from_osm,
+    type_from_osm,
+    year_from_osm,
+)
+from city_analyser.attributes.vlm import (
+    PROMPT,
+    Crop,
+    OpenAICompatibleClient,
+    VLMProvider,
+    build_prompt,
+    inputs_fingerprint,
+    parse_answer,
+    view_votes,
+)
+from city_analyser.building_inspection.crops import (
+    crops_directory,
+    export_building_crops,
+)
 from evaluation import attributes as scoring
 from tests.test_building_inspection import BuildingFixture
 

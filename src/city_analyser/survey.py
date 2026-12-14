@@ -33,12 +33,24 @@ from pathlib import Path
 from typing import Any
 
 from .analysis_cache import atomic_write_json
-from .attributes.cli import add_vlm_arguments, model_settings_from_args, predict_prior, predict_vlm
+from .attributes.cli import (
+    add_vlm_arguments,
+    model_settings_from_args,
+    predict_prior,
+    predict_vlm,
+)
 from .attributes.taxonomy import gem_taxonomy_string
 from .attributes.vlm import VLMProvider
-from .batch_analysis import _install_stop_handlers, analyze_dataset
-from .building_index import DEFAULT_MAX_DISTANCE_M, build_building_index, index_path, load_building_index, select_panoramas
+from .batch_analysis import analyze_dataset, install_stop_handlers
+from .building_index import (
+    DEFAULT_MAX_DISTANCE_M,
+    build_building_index,
+    index_path,
+    load_building_index,
+    select_panoramas,
+)
 from .building_inspection.crops import analyzed_building_ids, export_building_crops
+from .datasets import dataset_manifest
 from .multi_view_analysis import panorama_coordinates
 from .run_ledger import DONE, RunLedger, ledger_path
 
@@ -136,7 +148,6 @@ def run_survey(
     ``None`` only the OSM-tag prior is written. ``max_tiles`` and
     ``max_buildings`` bound one run for a small validation; a rerun continues.
     """
-    from .local_viewer import dataset_manifest
 
     stop = stop or threading.Event()
     started = time.perf_counter()
@@ -304,7 +315,7 @@ def main() -> None:
         return VLMProvider(settings.client(), settings.provider_name, min_views=args.min_views, min_share=args.min_share)
 
     stop = threading.Event()
-    _install_stop_handlers(stop)
+    install_stop_handlers(stop)
     try:
         result = run_survey(
             args.data_root, args.model_root, args.dataset, provider_factory=None if args.no_vlm else vlm_provider, tile_m=args.tile_size,

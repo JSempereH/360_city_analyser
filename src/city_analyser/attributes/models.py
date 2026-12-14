@@ -23,6 +23,10 @@ class CategoricalPrediction:
     abstained: bool = False
     reason: str | None = None
 
+    def __post_init__(self) -> None:
+        if self.kind not in SCORE_KINDS:
+            raise ValueError(f"unknown score kind {self.kind!r}; expected one of {', '.join(SCORE_KINDS)}")
+
     def top(self, count: int = 1) -> list[tuple[str, float]]:
         return sorted(self.scores.items(), key=lambda item: (-item[1], item[0]))[:count]
 

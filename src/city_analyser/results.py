@@ -34,6 +34,10 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .building_analysis import analysis_configuration, panorama_analysis_files
+from .multi_view_analysis import panorama_coordinates
+from .osm_footprints import OSM_CELL_DEGREES
+
 RESULTS_MANIFEST = "results-manifest.json"
 FILES = ("manifest.json", "manifest.geojson", "ATTRIBUTION.md", "building-index.json", "batch-ledger.jsonl", "survey-state.json")
 FOLDERS = ("analysis", "crops", "attributes")
@@ -56,9 +60,6 @@ def analysis_settings() -> dict[str, str]:
 
 def _area_cells(dataset_dir: Path) -> set[str]:
     """OSM cache cells (``<lat cell>_<lon cell>``) around the dataset's panoramas, with one cell of margin."""
-    from .building_analysis import OSM_CELL_DEGREES
-    from .multi_view_analysis import panorama_coordinates
-
     manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     cells = set()
     for image in manifest.get("images", []):
@@ -147,8 +148,6 @@ CONFIGURATION_VARIABLES = {
 
 
 def _analysis_files(dataset_dir: Path) -> list[Path]:
-    from .building_analysis import panorama_analysis_files
-
     return panorama_analysis_files(dataset_dir)
 
 
@@ -169,7 +168,6 @@ def _settings_reproduce(dataset_dir: Path, settings: dict[str, str]) -> bool:
     """Whether a viewer started with only ``settings`` sees the dataset's analyses as current (other variables at default)."""
     from unittest.mock import patch
 
-    from .building_analysis import analysis_configuration
 
     stored = json.loads(_analysis_files(dataset_dir)[0].read_text(encoding="utf-8")).get("analysis_configuration")
     clean = {name: value for name, value in os.environ.items() if not name.startswith("BUILDING_ANALYSIS_")}
@@ -187,8 +185,6 @@ def _tile_bounds(z: int, x: int, y: int) -> tuple[float, float, float, float]:
 
 
 def _area(dataset_dir: Path, margin_deg: float = 0.003) -> tuple[float, float, float, float]:
-    from .multi_view_analysis import panorama_coordinates
-
     points = [panorama_coordinates(image) for image in json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8")).get("images", [])
               if isinstance(image, dict)]
     points = [point for point in points if point]

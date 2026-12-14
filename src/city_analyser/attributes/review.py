@@ -4,8 +4,13 @@ A reviewer confirms or corrects any attribute: the GEM material, the lateral
 load-resisting system, storeys, use, facade material and construction year. The review is one more provider,
 ``human-review``, which the card prefers over OSM tags and models. Every
 decision is appended to ``reviews.jsonl`` next to it, so a withdrawn or
-replaced review stays on record. Reviewed buildings are the labeled data a
-model must be scored against before its answers are trusted.
+replaced review stays on record, and each attribute keeps who decided it
+(``run["attributes"]``), since a partial review keeps the earlier ones.
+
+Reviewed buildings are the labeled data a model must be scored against before
+its answers are trusted. Only evaluation labels count as ground truth, attribute
+by attribute: the viewer makes them in blind mode, without the model's answers
+(``card.blind_card``).
 """
 
 from __future__ import annotations
@@ -16,13 +21,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..building_inspection.reporting import BUILDING_ID, _building_parts
-from .card import building_card
+from ..building_inspection.reporting import BUILDING_ID, building_parts
+from .card import building_card, review_provenance
 from .cli import attributes_path, read_attributes, write_attributes
-from .models import BuildingAttributes, CategoricalPrediction, NumericPrediction, abstain_categorical, abstain_numeric
+from .models import (
+    BuildingAttributes,
+    CategoricalPrediction,
+    NumericPrediction,
+    abstain_categorical,
+    abstain_numeric,
+)
 from .taxonomy import BUILDING_TYPES, GEM_LLRS, GEM_MATERIALS, SURFACE_MATERIALS
 from .vlm import MAX_FLOORS
 
+# The append-only log of every review decision, beside the building's attribute files.
+REVIEW_LOG = "reviews.jsonl"
 REVIEW_PROVIDER = "human-review"
 SOURCE = "human_review"
 REVIEWABLE: dict[str, tuple[str, ...] | None] = {
@@ -63,20 +76,12 @@ def _prediction(attribute: str, value: Any) -> CategoricalPrediction | NumericPr
 
 
 def _log(dataset_dir: Path, building_id: str, entry: dict[str, Any]) -> None:
-    path = dataset_dir / "attributes" / Path(*_building_parts(building_id)) / "reviews.jsonl"
+    path = dataset_dir / "attributes" / Path(*building_parts(building_id)) / REVIEW_LOG
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
-
-
-def review_history(dataset_dir: Path, building_id: str) -> list[dict[str, Any]]:
-    path = dataset_dir / "attributes" / Path(*_building_parts(building_id)) / "reviews.jsonl"
-    try:
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except (OSError, json.JSONDecodeError):
-        return []
 
 
 def save_review(dataset_dir: Path, dataset_id: str, building_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -110,15 +115,19 @@ def save_review(dataset_dir: Path, dataset_id: str, building_id: str, payload: d
         model = read_attributes(dataset_dir, building_id, models[0]) if models else None
         based_on = {"provider": models[0], "inputs_sha256": (model or {}).get("run", {}).get("inputs_sha256")} if models else None
         predictions = {attribute: _prediction(attribute, value) for attribute, value in values.items()}
+        # An evaluation label is a review chosen as ground truth, kept apart from ordinary corrections.
+        decision = {"reviewer": reviewer, "note": note, "reviewed_at": _now(), "evaluation": bool(payload.get("evaluation"))}
+        provenance = dict.fromkeys(values, decision)
         previous = read_attributes(dataset_dir, building_id, REVIEW_PROVIDER)
-        # A partial review keeps the attributes reviewed earlier.
+        earlier = review_provenance(previous) if previous else {}
+        # A partial review keeps the attributes reviewed earlier, with who decided them.
         for attribute, prediction in (previous or {}).get("predictions", {}).items():
             if attribute not in predictions and attribute in REVIEWABLE:
                 predictions[attribute] = _restore(prediction)
-        # An evaluation label is a review chosen as ground truth, kept apart from ordinary corrections.
-        run = {"reviewer": reviewer, "note": note, "reviewed_at": _now(), "based_on": based_on, "evaluation": bool(payload.get("evaluation"))}
+                provenance[attribute] = earlier[attribute]
+        run = {**decision, "based_on": based_on, "attributes": provenance}
         write_attributes(dataset_dir, BuildingAttributes(building_id, REVIEW_PROVIDER, predictions, run=run))
-        _log(dataset_dir, building_id, {"action": "review", "values": values, **run, "at": run["reviewed_at"]})
+        _log(dataset_dir, building_id, {"action": "review", "values": values, **decision, "based_on": based_on, "at": decision["reviewed_at"]})
     else:
         raise ReviewError("action must be review or withdraw")
     card = building_card(dataset_dir, dataset_id, building_id)

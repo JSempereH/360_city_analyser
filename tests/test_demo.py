@@ -7,7 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from city_analyser.attributes.card import building_card
-from city_analyser.demo import SIMULATED_PROVIDER, copy_dataset, prepare_demo, simulated_answers
+from city_analyser.demo import (
+    SIMULATED_PROVIDER,
+    copy_dataset,
+    prepare_demo,
+    simulated_answers,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 import fixture  # noqa: E402
@@ -36,7 +41,7 @@ class PrepareDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with patch.dict(os.environ, fixture.create_workspace(root)), \
-                    patch("city_analyser.building_analysis.urlopen", side_effect=AssertionError("network request")):
+                    patch("city_analyser.osm_footprints.urlopen", side_effect=AssertionError("network request")):
                 copy_dataset(root / "data", fixture.DATASET, "sample-demo")
                 result = prepare_demo(root / "data", "sample-demo", log=lambda _: None)
                 card = building_card(root / "data" / "sample-demo", "sample-demo", "way/101")
