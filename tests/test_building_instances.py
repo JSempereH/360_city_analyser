@@ -7,24 +7,16 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from city_analyser import building_analysis
-from city_analyser import building_instances
-from city_analyser import facade_geometry
-from city_analyser.building_analysis import _feature_from_osm
-from evaluation.metrics import separation_scores
+from city_analyser import (
+    building_analysis,
+    building_instances,
+    facade_geometry,
+    pose_search,
+    wall_rendering,
+)
 from city_analyser.panorama_geometry import panorama_to_tile_grid, perspective_tile
-
-
-def square(identifier, west, south, east, north):
-    feature = _feature_from_osm({
-        "type": "way", "id": identifier, "tags": {"building": "yes", "height": "12"},
-        "geometry": [
-            {"lon": west, "lat": south}, {"lon": east, "lat": south},
-            {"lon": east, "lat": north}, {"lon": west, "lat": north},
-        ],
-    })
-    assert feature is not None
-    return feature
+from evaluation.metrics import separation_scores
+from tests.helpers import osm_square
 
 
 class InstanceLabelTests(unittest.TestCase):
@@ -110,8 +102,8 @@ class GeometryTests(unittest.TestCase):
 
     def test_courtyards_are_not_used_as_repaired_camera_positions(self):
         # A closed ring of buildings around a small courtyard, the camera in its wall.
-        ring = [square(1, -0.0003, -0.0003, 0.0003, -0.0001), square(2, -0.0003, 0.0001, 0.0003, 0.0003),
-                square(3, -0.0003, -0.0001, -0.0001, 0.0001), square(4, 0.00005, -0.0001, 0.0003, 0.0001)]
+        ring = [osm_square(1, -0.0003, -0.0003, 0.0003, -0.0001), osm_square(2, -0.0003, 0.0001, 0.0003, 0.0003),
+                osm_square(3, -0.0003, -0.0001, -0.0001, 0.0001), osm_square(4, 0.00005, -0.0001, 0.0003, 0.0001)]
         scene = facade_geometry.build_scene(ring, 0.0, -0.00012)
         offset = facade_geometry.free_space_offset(scene, np.ones(len(ring), dtype=bool), 1.0, 12.0)
 
@@ -128,10 +120,10 @@ class DeviceAndPoseTests(unittest.TestCase):
             self.assertEqual(building_analysis.inference_device(fake_torch).type, "cpu")
 
     def test_smooth_optimum_is_not_reported_as_ambiguous(self):
-        feature = square(5, -0.0001, 0.0002, 0.0001, 0.0003)
+        feature = osm_square(5, -0.0001, 0.0002, 0.0001, 0.0003)
         width, height = 512, 256
-        owners, _, _, _ = building_analysis._render_facade_owners([feature], 0.0, 0.0, 0.0, width, height)
-        pose = building_analysis._refine_camera_pose(owners > 0, [feature], 0.0, 0.0, 6.0)
+        owners, _, _, _ = wall_rendering.render_facade_owners([feature], 0.0, 0.0, 0.0, width, height)
+        pose = pose_search.refine_camera_pose(owners > 0, [feature], 0.0, 0.0, 6.0)
 
         self.assertNotEqual(pose["reason"], "ambiguous_best_pose")
 

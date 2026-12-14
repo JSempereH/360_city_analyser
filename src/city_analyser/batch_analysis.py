@@ -10,31 +10,58 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import os
 import resource
 import signal
 import sys
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections import deque
+from collections.abc import Collection
+from concurrent.futures import (
+    BrokenExecutor,
+    Future,
+    ProcessPoolExecutor,
+    ThreadPoolExecutor,
+)
 from pathlib import Path
-from typing import Any, Collection
+from typing import Any
 
-from .analysis_backend import AnalysisBackend, analysis_backend_from_environment, perceive
+from .analysis_backend import (
+    AnalysisBackend,
+    analysis_backend_from_environment,
+    perceive,
+)
+from .analysis_cache import atomic_write_json
 from .building_analysis import (
     analysis_configuration,
     associate_panorama,
     load_analysis,
-    nearby_buildings,
     panorama_inputs,
     perception_configuration,
 )
-from .analysis_cache import atomic_write_json
-from .building_index import build_building_index, index_path, load_building_index, select_panoramas
+from .building_index import (
+    build_building_index,
+    index_path,
+    load_building_index,
+    select_panoramas,
+)
+from .datasets import dataset_manifest
 from .image_quality import panorama_quality, quality_thresholds
-from .local_viewer import dataset_manifest
-from .run_ledger import DONE, FAILED, MAX_TOTAL_ATTEMPTS, SKIPPED, RunLedger, file_signature, ledger_path, settings_fingerprint
-from .run_progress import ProgressTracker, format_duration, progress_path
+from .osm_footprints import nearby_buildings
+from .run_ledger import (
+    DONE,
+    FAILED,
+    MAX_TOTAL_ATTEMPTS,
+    SKIPPED,
+    RunLedger,
+    file_signature,
+    ledger_path,
+    settings_fingerprint,
+)
+from .run_progress import ProgressTracker, format_duration, progress_html, progress_path
+from .wall_rendering import set_association_threads
 
 # Footprint requests kept in flight ahead of the model stages.
 OSM_PREFETCH = 4
@@ -73,15 +100,20 @@ def _peak_memory() -> dict[str, float]:
     return peak
 
 
-class BatchAborted(RuntimeError):
-    """Raised by callers that treat an aborted run as an error (the command exits 1)."""
-
-
 # Pause before a retry; tests set it to 0.
 RETRY_BACKOFF_S = 2.0
 MAX_BACKOFF_S = 30.0
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MAX_CONSECUTIVE_FAILURES = 10
+
+
+def _association_worker_started() -> None:
+    """Each worker process runs one association at a time; the processes already use the cores."""
+    set_association_threads(1)
+
+
+def _quiet(_: str) -> None:
+    """Progress sink for associations in worker processes (a lambda cannot be sent to them)."""
 
 
 def _is_permanent(error: BaseException) -> bool:
@@ -109,7 +141,7 @@ def _retry(step: Any, attempts: int, stop: threading.Event | None, label: str) -
         try:
             return step()
         except Exception as error:  # noqa: BLE001 - classified below; KeyboardInterrupt is not an Exception
-            if _is_permanent(error) or _broken_weights(error) or attempt == attempts or (stop is not None and stop.is_set()):
+            if _is_permanent(error) or _broken_weights(error) or isinstance(error, BrokenExecutor) or attempt == attempts or (stop is not None and stop.is_set()):
                 raise
             print(f"  {label}: attempt {attempt}/{attempts} failed ({type(error).__name__}: {error}); retrying", flush=True)
             _release_gpu_memory()
@@ -122,7 +154,7 @@ def analyze_dataset(
     skip_low_quality: bool = False, only_buildings: list[str] | None = None, max_views_per_building: int | None = None,
     min_aov_deg: float = 0.0, verify: bool = False, max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     max_consecutive_failures: int = DEFAULT_MAX_CONSECUTIVE_FAILURES, retry_failed: bool = False,
-    stop: threading.Event | None = None, image_ids: Collection[str] | None = None,
+    stop: threading.Event | None = None, image_ids: Collection[str] | None = None, workers: int = 1,
 ) -> dict[str, Any]:
     """Analyze a dataset's panoramas, resumably and without letting one bad panorama stop the run.
 
@@ -133,13 +165,16 @@ def analyze_dataset(
     and left for the next run; permanent ones (bad input) are recorded and not
     retried. ``perception_only`` just fills the stage cache (no OSM, no artifacts).
     ``image_ids`` restricts the run to those panoramas (e.g. one spatial tile).
+    ``workers`` associates that many panoramas at once in separate processes; association is CPU work, and it is
+    the whole cost of a re-association once the stage cache holds the model outputs. Each process holds its own
+    NumPy, SciPy and Shapely (roughly 150 MB), so the default stays at 1.
     """
     backend = backend or analysis_backend_from_environment()
     # A remote worker serializes the GPU, but upload, download and the previous
     # panorama's association overlap with it. Local models run one at a time.
     concurrency = concurrency or (2 if backend.kind == "remote" else 1)
-    if concurrency < 1 or max_attempts < 1 or max_consecutive_failures < 1:
-        raise ValueError("concurrency, max_attempts and max_consecutive_failures must be at least 1")
+    if concurrency < 1 or max_attempts < 1 or max_consecutive_failures < 1 or workers < 1:
+        raise ValueError("concurrency, workers, max_attempts and max_consecutive_failures must be at least 1")
     stop = stop or threading.Event()
     stage = "perception" if perception_only else "analysis"
     configuration: dict[str, Any] = perception_configuration() if perception_only else analysis_configuration()
@@ -206,6 +241,13 @@ def analyze_dataset(
             permanent = _is_permanent(error)
             message = f"{type(error).__name__}: {error}"
             row["error"] = message
+            if isinstance(error, BrokenExecutor):
+                # A worker process died (usually the system ran out of memory): every later panorama would fail too.
+                abort_reason[0] = f"{message}. An association worker process died, often for lack of memory: rerun with fewer --workers."
+                aborted[0] = True
+                stop.set()
+                tracker.finished_one(image_id, False, message, False)
+                return
             if _broken_weights(error):
                 # Not this panorama's fault: stop at once and keep its attempts for a fixed environment.
                 abort_reason[0] = (f"{message}. The model cache in {model_root} has a corrupted file (often an interrupted download, "
@@ -229,7 +271,7 @@ def analyze_dataset(
         kept = []
         for image in images:
             try:
-                flags = panorama_quality(panorama_inputs(data_root, dataset_id, image).image_path)["flags"]
+                flags = panorama_quality(panorama_inputs(data_root, dataset_id, image).image_path, data_root)["flags"]
             except ValueError:
                 kept.append(image)  # reported below with its real error
                 continue
@@ -241,12 +283,18 @@ def analyze_dataset(
                 kept.append(image)
         images = kept
     final_state = "finished"
+    # Worker processes are spawned, not forked: a fork of a process that holds CUDA or OpenMP threads can hang.
+    process_pool = ProcessPoolExecutor(
+        max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_association_worker_started,
+    ) if workers > 1 and not perception_only else None
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="osm-footprints") as osm_pool, \
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="association") as association_pool, \
+            ThreadPoolExecutor(max_workers=workers, thread_name_prefix="association") as association_pool, \
             ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="perception") as perception_pool:
         footprints: dict[int, Future] = {}
         perceptions: dict[int, Future] = {}
-        pending: Future | None = None
+        # Associations in flight, oldest first, collected in order: the report's rows keep the panorama order (the
+        # ledger records each outcome as it finishes).
+        pending: deque[Future] = deque()
 
         def prefetch(index: int) -> None:
             for ahead in range(index, min(index + OSM_PREFETCH, len(images))):
@@ -289,7 +337,9 @@ def analyze_dataset(
                     features = nearby_buildings(inputs.latitude, inputs.longitude)
                 first_attempt[0] = False
                 row["osm_wait_s"] = round(time.perf_counter() - association_started, 2)
-                return associate_panorama(data_root, dataset_id, images[index], inputs, perception, features, lambda _: None)
+                if process_pool is not None:
+                    return process_pool.submit(associate_panorama, data_root, dataset_id, images[index], inputs, perception, features, _quiet).result()
+                return associate_panorama(data_root, dataset_id, images[index], inputs, perception, features, _quiet)
 
             try:
                 metadata = _retry(step, max_attempts, stop, f"association {inputs.image_id}")
@@ -324,11 +374,10 @@ def analyze_dataset(
                     perception, perceive_s, cached_stages = perceptions.pop(index).result()
                 except Exception as error:  # noqa: BLE001
                     footprints.pop(index, None)
-                    # Settle the previous panorama first, so outcomes are counted in order and a
+                    # Settle the earlier panoramas first, so outcomes are counted in order and a
                     # success still being associated resets the consecutive-failure count.
-                    if pending is not None:
-                        collect(pending)
-                        pending = None
+                    while pending:
+                        collect(pending.popleft())
                     rows.append({**row, "error": f"{type(error).__name__}: {error}"})
                     settle(image, rows[-1], error)
                     _print_row(rows[-1], len(rows), len(images), tracker.eta_seconds())
@@ -339,11 +388,11 @@ def analyze_dataset(
                     settle(image, row, None)
                     _print_row(row, len(rows), len(images), tracker.eta_seconds())
                     continue
-                if pending is not None:
-                    collect(pending)
-                pending = association_pool.submit(associate, index, inputs, perception, row)
-            if pending is not None:
-                collect(pending)
+                while len(pending) >= workers:
+                    collect(pending.popleft())
+                pending.append(association_pool.submit(associate, index, inputs, perception, row))
+            while pending:
+                collect(pending.popleft())
             if stop.is_set():
                 final_state = "aborted" if aborted[0] else "interrupted"
         except BaseException:
@@ -351,9 +400,12 @@ def analyze_dataset(
             raise
         finally:
             tracker.close(final_state)
+            if process_pool is not None:
+                process_pool.shutdown(wait=True, cancel_futures=True)
     return {
         "dataset": dataset_id,
         "backend": backend.kind,
+        "workers": workers,
         "perception_only": perception_only,
         "state": final_state,
         "abort_reason": abort_reason[0],
@@ -383,7 +435,7 @@ def _print_row(row: dict[str, Any], done: int, total: int, eta_seconds: float | 
     print(line + suffix, flush=True)
 
 
-def _install_stop_handlers(stop: threading.Event) -> None:
+def install_stop_handlers(stop: threading.Event) -> None:
     """First interrupt or SIGTERM (what Colab and cloud schedulers send) finishes the current panorama; the second aborts."""
     def handler(signum: int, frame: Any) -> None:
         if stop.is_set():
@@ -418,10 +470,12 @@ def main() -> None:
     parser.add_argument("--max-views-per-building", type=int, default=None, help="keep at most N panoramas per building (OpenFACADES uses 5); implies the geometric index")
     parser.add_argument("--min-aov", type=float, default=0.0, help="minimum angle of view of a building, in degrees, for the index selection (default 0: OpenFACADES uses 10)")
     parser.add_argument("--concurrency", type=int, default=None, help="panoramas perceived at once (default: 2 with a remote worker, otherwise 1)")
+    parser.add_argument("--workers", type=int, default=1, help="panoramas associated with OSM at once, one process each (default: 1). "
+                        "Association is CPU work and the whole cost of a re-association from the stage cache; each process takes about 150 MB")
     parser.add_argument("--report", type=Path, default=None, help="write per-panorama timings and peak memory as JSON")
     args = parser.parse_args()
     stop = threading.Event()
-    _install_stop_handlers(stop)
+    install_stop_handlers(stop)
     try:
         report = analyze_dataset(
             args.data_root, args.model_root, args.dataset, args.force, args.limit, concurrency=args.concurrency,
@@ -429,14 +483,12 @@ def main() -> None:
             only_buildings=args.only_buildings.split(",") if args.only_buildings else None,
             max_views_per_building=args.max_views_per_building, min_aov_deg=args.min_aov, verify=args.verify,
             max_attempts=args.max_attempts, max_consecutive_failures=args.max_consecutive_failures,
-            retry_failed=args.retry_failed, stop=stop,
+            retry_failed=args.retry_failed, stop=stop, workers=args.workers,
         )
     except (ValueError, RuntimeError) as error:
         parser.error(str(error))
     finally:
         try:
-            from .run_progress import progress_html
-
             (args.data_root / args.dataset / "progress.html").write_text(progress_html(args.data_root, args.dataset), encoding="utf-8")
         except (OSError, ValueError, ImportError):
             pass

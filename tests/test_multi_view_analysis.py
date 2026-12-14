@@ -4,12 +4,22 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 from city_analyser.analysis_cache import analysis_input_sha256, canonical_json_sha256
-from city_analyser.building_analysis import ANALYSIS_VERSION, analysis_configuration, publish_analysis_artifacts
-from city_analyser.multi_view_analysis import MULTI_VIEW_ANALYSIS_VERSION, _selection_sha256, fuse_nearby_analyses, load_nearby_analysis, nearby_analysis_path, nearby_panoramas
-
-Image = __import__("PIL.Image", fromlist=["Image"])
+from city_analyser.building_analysis import (
+    ANALYSIS_VERSION,
+    analysis_configuration,
+    publish_analysis_artifacts,
+)
+from city_analyser.multi_view_analysis import (
+    MULTI_VIEW_ANALYSIS_VERSION,
+    _selection_sha256,
+    fuse_nearby_analyses,
+    load_nearby_analysis,
+    nearby_analysis_path,
+    nearby_panoramas,
+)
 
 
 def image(identifier, longitude, latitude):

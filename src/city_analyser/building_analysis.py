@@ -6,34 +6,65 @@ viewer and dataset tools remain usable on a machine without PyTorch installed.
 
 from __future__ import annotations
 
-import json
 import importlib
 import io
+import json
 import math
 import os
-import re
-import time
-import xml.etree.ElementTree as ElementTree
+import zlib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Iterable, NamedTuple, cast
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from typing import Any, NamedTuple
 
-from .building_instances import _load_models as _load_instance_models, instance_coverage, instance_settings, segment_instances
-from .analysis_cache import analysis_cache_matches, analysis_input_sha256, atomic_write_bytes, file_sha256, sfm_input_sha256
-from .panorama_geometry import panorama_to_tile_grid, perspective_tiles_torch
-from .footprint_corrections import apply_corrections, footprints_sha256
+import numpy as np
+from PIL import Image
+
+from .analysis_cache import (
+    analysis_cache_matches,
+    analysis_input_sha256,
+    atomic_write_bytes,
+    file_sha256,
+    sfm_input_sha256,
+)
+from .building_instances import (
+    instance_coverage,
+    instance_settings,
+    load_instance_models,
+    segment_instances,
+)
+from .footprint_corrections import footprints_sha256
 from .image_quality import panorama_quality, quality_thresholds
+from .osm_footprints import (
+    building_height,
+    building_height_source,
+    facade_bottom_height,
+    facade_render_height,
+    nearby_buildings,
+)
+from .pose_search import refine_camera_pose
+from .semantic_segmentation import (
+    ANALYSIS_MAX_WIDTH,
+    HORIZONTAL_YAWS,
+    MASK2FORMER_SCORES_VERSION,
+    PERSPECTIVE_FOV_DEGREES,
+    PERSPECTIVE_PITCHES_DEG,
+    cached_model_revision,
+    confident,
+    inference_device,
+    load_analysis_panorama,
+    load_segmentation_model,
+    may_use_mask2former,
+    require_torch,
+    segmentation_minimum_confidence,
+    segmentation_model_spec,
+    semantic_confidences,
+    semantic_stage_identity,
+)
 from .stage_cache import load_stage, save_stage, stage_key
+from .wall_rendering import CAMERA_HEIGHT_M, camera_up_vector, render_facade_owners
 
-
-# B5 materially improves facade boundaries in shadows and vegetation. It fits
-# the project's 4 GB NVIDIA GPU at 512 px tiles; CPU uses B0 to stay usable.
-GPU_MODEL_ID = "nvidia/segformer-b5-finetuned-cityscapes-1024-1024"
-CPU_MODEL_ID = "nvidia/segformer-b0-finetuned-cityscapes-1024-1024"
-HIGH_ACCURACY_MODEL_ID = "facebook/mask2former-swin-large-mapillary-vistas-semantic"
 MODEL_VERSION = "mask2former-mapillary-high-segformer-confidence-fusion-osm-multipolygons"
 ANALYSIS_VERSION = 33
 # Footprint diagnostics (heuristic thresholds, see docs/footprint-corrections.md).
@@ -45,45 +76,9 @@ UNSUPPORTED_FOOTPRINT_MAX_VEGETATION_SHARE = 0.5
 POSE_OFFSET_DIAGNOSTIC_MIN_M = 1.0
 # Model-stage outputs are cached separately from the analysis artifacts (see
 # stage_cache). Bump these only when a stage's own output changes.
-SEMANTIC_STAGE_VERSION = 1
 INSTANCE_STAGE_VERSION = 1
-ANALYSIS_MAX_WIDTH = 2048
-# Semantic confidences are stored as uint8 (255 = 1.0).
-CONFIDENCE_SCALE = 255
-EARTH_RADIUS_M = 6_371_008.8
-DEFAULT_BUILDING_HEIGHT_M = 10.0
-STOREY_HEIGHT_M = 3.2
-# Tilts smaller than this are left as they are: the projection moves by under a pixel row per few meters.
-LEVEL_MIN_TILT_DEGREES = 0.5
 # Projection-only pieces of mask smaller than this share of the panorama are speckle; holes as small are closed.
 FALLBACK_MIN_PIECE_SHARE = 0.0002
-UNKNOWN_FACADE_RENDER_HEIGHT_M = 32.0
-CAMERA_HEIGHT_M = 1.7
-# Model input resolution when BUILDING_ANALYSIS_TILE_SIZE is unset; these match
-# each processor's own training resize so the default compute is unchanged.
-SEGFORMER_TILE_SIZE = 512
-MASK2FORMER_TILE_SIZE = 384
-DEFAULT_SEGMENTATION_BATCH_SIZE = 4
-PERSPECTIVE_FOV_DEGREES = 84
-PERSPECTIVE_PITCHES_DEG = (0, 45)
-_HORIZONTAL_YAWS = tuple(step * math.pi / 3 for step in range(6))
-# Close facades commonly extend above a horizon-only 84° perspective tile.
-# The upward ring overlaps it and covers the upper stories to the zenith.
-PERSPECTIVE_VIEWS = tuple((yaw, math.radians(pitch)) for pitch in PERSPECTIVE_PITCHES_DEG for yaw in _HORIZONTAL_YAWS)
-POSE_SEARCH_OFFSETS_M = (-4.0, 0.0, 4.0)
-POSE_SEARCH_HEADING_OFFSETS_DEG = (-6.0, 0.0, 6.0)
-POSE_SEARCH_MAX_FACADE_DISTANCE_M = 45.0
-POSE_MINIMUM_IOU_GAIN = 0.03
-POSE_MINIMUM_IOU = 0.08
-POSE_MINIMUM_RUNNER_UP_MARGIN = 0.01
-# Candidates farther than this from the best pose count as rival hypotheses.
-POSE_DISTINCT_POSITION_M = 4.5
-POSE_DISTINCT_HEADING_DEG = 6.5
-# GPS inside a footprint is moved to open street space this far from walls.
-GPS_REPAIR_CLEARANCE_M = 1.0
-GPS_REPAIR_MAXIMUM_SHIFT_M = 12.0
-# Structures a street camera can legitimately stand under.
-OVERHEAD_BUILDING_TYPES = frozenset({"roof", "canopy", "carport", "bridge"})
 # An instance names one footprint only when most of it lies on projected
 # facades and one footprint clearly dominates those pixels.
 INSTANCE_MIN_PROJECTED_SHARE = 0.3
@@ -94,510 +89,6 @@ INSTANCE_MIN_FACADE_DEGREES = 2.0
 # run this wide and holds this share of the projected votes: the detector saw two attached facades as one.
 INSTANCE_SEAM_MIN_DEGREES = 3.0
 INSTANCE_SEAM_MIN_SHARE = 0.15
-OSM_QUERY_RADIUS_M = 140.0
-# About 110 m; every camera in a cell reuses one enlarged footprint query.
-OSM_CELL_DEGREES = 0.001
-OSM_CACHE_VERSION = 2
-OVERPASS_ENDPOINTS = (
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-)
-
-
-def _require_ml_dependencies() -> tuple[Any, Any, Any, Any]:
-    try:
-        np = importlib.import_module("numpy")
-        torch = importlib.import_module("torch")
-        Image = importlib.import_module("PIL.Image")
-        transformers = importlib.import_module("transformers")
-    except ImportError as error:
-        raise RuntimeError(
-            "Building analysis requires Pillow, PyTorch, and Transformers. "
-            "Run uv sync, then retry."
-        ) from error
-    return np, torch, Image, transformers
-
-
-def _parse_osm_number(value: object) -> tuple[float, str] | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return (number, "") if math.isfinite(number) else None
-    if not isinstance(value, str):
-        return None
-    match = re.fullmatch(r"\s*([+]?(?:\d+(?:[.,]\d+)?|[.,]\d+))\s*([a-zA-Z']*)\s*", value)
-    if not match:
-        return None
-    return float(match.group(1).replace(",", ".")), match.group(2).lower()
-
-
-def _parse_height(value: object) -> float | None:
-    parsed = _parse_osm_number(value)
-    if parsed is None:
-        return None
-    height, unit = parsed
-    if unit in {"ft", "foot", "feet", "'"}:
-        height *= 0.3048
-    elif unit not in {"", "m", "meter", "meters", "metre", "metres"}:
-        return None
-    return height if 0 <= height <= 500 else None
-
-
-def _parse_levels(value: object) -> float | None:
-    parsed = _parse_osm_number(value)
-    if parsed is None or parsed[1]:
-        return None
-    levels = parsed[0]
-    return levels if 0 < levels <= 150 else None
-
-
-def building_height_source(properties: dict[str, Any]) -> str:
-    explicit = _parse_height(properties.get("height"))
-    if explicit is not None:
-        return "height"
-    levels = _parse_levels(properties.get("building:levels"))
-    if levels is not None:
-        return "levels"
-    return "default"
-
-
-def building_height(properties: dict[str, Any]) -> float:
-    explicit = _parse_height(properties.get("height"))
-    if explicit is not None:
-        return explicit
-    levels = _parse_levels(properties.get("building:levels"))
-    return max(3.0, levels * STOREY_HEIGHT_M) if levels is not None else DEFAULT_BUILDING_HEIGHT_M
-
-
-def facade_render_height(properties: dict[str, Any]) -> float:
-    """Avoid cutting observed upper stories when OSM omits a building height."""
-    return building_height(properties) if building_height_source(properties) != "default" else UNKNOWN_FACADE_RENDER_HEIGHT_M
-
-
-def facade_bottom_height(properties: dict[str, Any]) -> float:
-    explicit = _parse_height(properties.get("min_height"))
-    if explicit is not None:
-        return explicit
-    levels = _parse_levels(properties.get("building:min_level"))
-    return levels * 3.2 if levels is not None else 0.0
-
-
-def _is_building(tags: dict[str, Any]) -> bool:
-    building = str(tags.get("building", "")).strip().lower()
-    building_part = str(tags.get("building:part", "")).strip().lower()
-    return building not in {"", "no"} or building_part not in {"", "no"}
-
-
-def _coordinate_path(value: object) -> list[list[float]] | None:
-    if not isinstance(value, list) or len(value) < 2:
-        return None
-    path = []
-    for point in value:
-        if (
-            not isinstance(point, dict)
-            or not isinstance(point.get("lon"), (int, float)) or isinstance(point.get("lon"), bool)
-            or not isinstance(point.get("lat"), (int, float)) or isinstance(point.get("lat"), bool)
-        ):
-            return None
-        longitude, latitude = float(point["lon"]), float(point["lat"])
-        if not math.isfinite(longitude) or not math.isfinite(latitude):
-            return None
-        path.append([longitude, latitude])
-    return path
-
-
-def _polygonize_member_paths(paths: list[list[list[float]]]) -> list[Any]:
-    if not paths:
-        return []
-    try:
-        geometry = importlib.import_module("shapely.geometry")
-        operations = importlib.import_module("shapely.ops")
-    except ImportError as error:
-        raise RuntimeError("OpenStreetMap multipolygons require Shapely. Run uv sync, then retry.") from error
-    lines = [geometry.LineString(path) for path in paths if len(path) >= 2]
-    return list(operations.polygonize(operations.unary_union(lines))) if lines else []
-
-
-def _relation_geometry(element: dict[str, Any]) -> dict[str, Any] | None:
-    members = element.get("members")
-    if not isinstance(members, list):
-        return None
-    outer_paths, inner_paths = [], []
-    for member in members:
-        if not isinstance(member, dict) or member.get("type") != "way":
-            continue
-        path = _coordinate_path(member.get("geometry"))
-        if path is None:
-            continue
-        role = str(member.get("role", "")).lower()
-        (inner_paths if role == "inner" else outer_paths).append(path)
-    outers = _polygonize_member_paths(outer_paths)
-    inners = _polygonize_member_paths(inner_paths)
-    if not outers:
-        return None
-    try:
-        geometry = importlib.import_module("shapely.geometry")
-        validation = importlib.import_module("shapely.validation")
-    except ImportError as error:
-        raise RuntimeError("OpenStreetMap multipolygons require Shapely. Run uv sync, then retry.") from error
-    polygons = []
-    for outer in outers:
-        holes = [list(inner.exterior.coords) for inner in inners if outer.covers(inner.representative_point())]
-        candidate = geometry.Polygon(outer.exterior.coords, holes)
-        if not candidate.is_valid:
-            candidate = validation.make_valid(candidate)
-        if candidate.geom_type == "Polygon":
-            polygons.append(candidate)
-        elif candidate.geom_type == "MultiPolygon":
-            polygons.extend(candidate.geoms)
-    if not polygons:
-        return None
-    mapped = geometry.mapping(polygons[0] if len(polygons) == 1 else geometry.MultiPolygon(polygons))
-    return cast(dict[str, Any], json.loads(json.dumps(mapped)))
-
-
-def _osm_metadata(element: dict[str, Any]) -> dict[str, Any]:
-    """Element version, timestamp and changeset; user names are deliberately not kept."""
-    metadata: dict[str, Any] = {}
-    for key, name, parse in (("version", "osm_version", int), ("timestamp", "osm_timestamp", str), ("changeset", "osm_changeset", int)):
-        value = element.get(key)
-        if value is None or isinstance(value, bool):
-            continue
-        try:
-            metadata[name] = parse(value)
-        except (TypeError, ValueError):
-            continue
-    return metadata
-
-
-def _feature_from_osm(element: dict[str, Any]) -> dict[str, Any] | None:
-    tags = cast(dict[str, Any], element.get("tags")) if isinstance(element.get("tags"), dict) else {}
-    if not _is_building(tags):
-        return None
-    osm_type = str(element.get("type", "way"))
-    osm_id = element.get("id")
-    if not isinstance(osm_id, int):
-        return None
-    if osm_type == "relation":
-        feature_geometry = _relation_geometry(element)
-    else:
-        ring = _coordinate_path(element.get("geometry"))
-        if ring is None or len(ring) < 3:
-            return None
-        if ring[0] != ring[-1]:
-            ring.append(ring[0])
-        feature_geometry = {"type": "Polygon", "coordinates": [ring]}
-    if feature_geometry is None:
-        return None
-    properties = {**tags, "osm_id": f"{osm_type}/{osm_id}", "osm_type": osm_type, "footprint_source": "osm", **_osm_metadata(element)}
-    return {"type": "Feature", "properties": properties, "geometry": feature_geometry}
-
-
-def _features_from_osm_elements(elements: Iterable[object]) -> tuple[dict[str, Any], ...]:
-    candidates = [element for element in elements if isinstance(element, dict)]
-    features = []
-    relation_member_ids = set()
-    relations = sorted((element for element in candidates if element.get("type") == "relation"), key=lambda item: int(item.get("id", 0)))
-    for relation in relations:
-        feature = _feature_from_osm(relation)
-        if feature is None:
-            continue
-        features.append(feature)
-        members = relation.get("members")
-        if not isinstance(members, list):
-            continue
-        geometry = None
-        try:
-            geometry = importlib.import_module("shapely.geometry")
-            boundary = geometry.shape(feature["geometry"]).boundary
-        except (ImportError, TypeError, ValueError):
-            boundary = None
-        if boundary is not None and geometry is not None:
-            for member in members:
-                if (
-                    not isinstance(member, dict) or member.get("type") != "way" or not isinstance(member.get("ref"), int)
-                    or str(member.get("role", "")).lower() == "inner"
-                ):
-                    continue
-                path = _coordinate_path(member.get("geometry"))
-                if path is not None and boundary.buffer(1e-12).covers(geometry.LineString(path)):
-                    relation_member_ids.add(int(member["ref"]))
-    ways = sorted((element for element in candidates if element.get("type") == "way"), key=lambda item: int(item.get("id", 0)))
-    for element in ways:
-        if element.get("type") == "way" and element.get("id") in relation_member_ids:
-            continue
-        feature = _feature_from_osm(element)
-        if feature is not None:
-            features.append(feature)
-    return tuple(features)
-
-
-def _download_buildings_from_osm_api(latitude: float, longitude: float, radius_m: float) -> tuple[dict[str, Any], ...]:
-    """Use the main OSM map API for a small fallback bbox when Overpass is busy."""
-    latitude_delta = radius_m / EARTH_RADIUS_M * 180 / math.pi
-    longitude_delta = latitude_delta / max(math.cos(math.radians(latitude)), 0.1)
-    bbox = f"{longitude - longitude_delta},{latitude - latitude_delta},{longitude + longitude_delta},{latitude + latitude_delta}"
-    request = Request(
-        f"https://api.openstreetmap.org/api/0.6/map?{urlencode({'bbox': bbox})}",
-        headers={"User-Agent": "local-panorama-building-viewer/1.0"},
-    )
-    with urlopen(request, timeout=30) as response:  # noqa: S310 - fixed HTTPS endpoint
-        root = ElementTree.fromstring(response.read())
-    nodes = {
-        node.attrib["id"]: [float(node.attrib["lon"]), float(node.attrib["lat"])]
-        for node in root.findall("node")
-        if "id" in node.attrib and "lon" in node.attrib and "lat" in node.attrib
-    }
-    ways: dict[int, dict[str, Any]] = {}
-    for way in root.findall("way"):
-        tags = {tag.attrib["k"]: tag.attrib["v"] for tag in way.findall("tag") if "k" in tag.attrib and "v" in tag.attrib}
-        ring = [nodes[reference.attrib["ref"]] for reference in way.findall("nd") if reference.attrib.get("ref") in nodes]
-        if len(ring) < 2 or "id" not in way.attrib:
-            continue
-        way_id = int(way.attrib["id"])
-        ways[way_id] = {
-            "type": "way", "id": way_id, "tags": tags, "geometry": [{"lon": point[0], "lat": point[1]} for point in ring],
-            **{key: way.attrib[key] for key in ("version", "timestamp", "changeset") if key in way.attrib},
-        }
-    elements: list[dict[str, Any]] = list(ways.values())
-    for relation in root.findall("relation"):
-        if "id" not in relation.attrib:
-            continue
-        tags = {tag.attrib["k"]: tag.attrib["v"] for tag in relation.findall("tag") if "k" in tag.attrib and "v" in tag.attrib}
-        members = []
-        for member in relation.findall("member"):
-            try:
-                reference = int(member.attrib["ref"])
-            except (KeyError, ValueError):
-                continue
-            source = ways.get(reference)
-            if member.attrib.get("type") == "way" and source is not None:
-                members.append({"type": "way", "ref": reference, "role": member.attrib.get("role", ""), "geometry": source["geometry"]})
-        elements.append({
-            "type": "relation", "id": int(relation.attrib["id"]), "tags": tags, "members": members,
-            **{key: relation.attrib[key] for key in ("version", "timestamp", "changeset") if key in relation.attrib},
-        })
-    return _features_from_osm_elements(elements)
-
-
-def _download_buildings(latitude: float, longitude: float, radius_m: float) -> tuple[dict[str, Any], ...]:
-    radius = f"{radius_m:.0f}"
-    query = (
-        "[out:json][timeout:25];("
-        f'way["building"](around:{radius},{latitude},{longitude});'
-        f'relation["building"]["type"="multipolygon"](around:{radius},{latitude},{longitude});'
-        f'way["building:part"](around:{radius},{latitude},{longitude});'
-        f'relation["building:part"]["type"="multipolygon"](around:{radius},{latitude},{longitude});'
-        ");"
-        # meta adds each element's version, timestamp and changeset.
-        "out meta geom;"
-    )
-    errors = []
-    payload = None
-    for endpoint in OVERPASS_ENDPOINTS:
-        request = Request(
-            f"{endpoint}?{urlencode({'data': query})}",
-            headers={"User-Agent": "local-panorama-building-viewer/1.0"},
-        )
-        try:
-            with urlopen(request, timeout=20) as response:  # noqa: S310 - fixed HTTPS endpoint
-                candidate = json.loads(response.read().decode("utf-8"))
-            if isinstance(candidate, dict):
-                payload = candidate
-                break
-            errors.append(f"{endpoint}: invalid response")
-        except (OSError, json.JSONDecodeError) as error:
-            errors.append(f"{endpoint}: {error}")
-    if payload is not None:
-        return _features_from_osm_elements(payload.get("elements", []))
-    try:
-        return _download_buildings_from_osm_api(latitude, longitude, radius_m + 10)
-    except (OSError, ElementTree.ParseError) as error:
-        errors.append(f"OSM map API: {error}")
-    raise RuntimeError("No OpenStreetMap building service responded. " + " | ".join(errors))
-
-
-def _osm_cache_directory() -> Path | None:
-    configured = os.environ.get("BUILDING_ANALYSIS_OSM_CACHE_DIR", "").strip()
-    if configured.lower() in {"off", "none", "0"}:
-        return None
-    return Path(configured) if configured else Path("data") / ".osm-cache"
-
-
-def _osm_cache_max_age_seconds() -> float:
-    configured = os.environ.get("BUILDING_ANALYSIS_OSM_CACHE_DAYS", "30").strip()
-    try:
-        days = float(configured)
-    except ValueError as error:
-        raise RuntimeError("BUILDING_ANALYSIS_OSM_CACHE_DAYS must be a number of days.") from error
-    return max(0.0, days) * 86_400
-
-
-@lru_cache(maxsize=64)
-def _cell_buildings(latitude_cell: int, longitude_cell: int) -> tuple[dict[str, Any], ...]:
-    """Buildings for one OSM_CELL_DEGREES cell, shared by every camera inside it.
-
-    A disk snapshot keeps nearby panoramas and viewer restarts off the public
-    Overpass servers, and pins the footprints a run was computed against.
-    """
-    directory = _osm_cache_directory()
-    cache_path = directory / f"{latitude_cell}_{longitude_cell}.json" if directory is not None else None
-    stale: tuple[dict[str, Any], ...] | None = None
-    if cache_path is not None:
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and cached.get("version") == OSM_CACHE_VERSION and isinstance(cached.get("features"), list):
-                if time.time() - cache_path.stat().st_mtime <= _osm_cache_max_age_seconds():
-                    return tuple(cached["features"])
-                stale = tuple(cached["features"])
-        except (OSError, json.JSONDecodeError):
-            pass
-    center_latitude = (latitude_cell + 0.5) * OSM_CELL_DEGREES
-    center_longitude = (longitude_cell + 0.5) * OSM_CELL_DEGREES
-    half_diagonal_m = math.hypot(1.0, math.cos(math.radians(center_latitude))) * OSM_CELL_DEGREES / 2 * math.pi / 180 * EARTH_RADIUS_M
-    try:
-        features = _download_buildings(round(center_latitude, 6), round(center_longitude, 6), OSM_QUERY_RADIUS_M + half_diagonal_m)
-    except RuntimeError:
-        # Without a network an expired snapshot is still the best answer (and the one the analyses used).
-        if stale is not None:
-            return stale
-        raise
-    if cache_path is not None:
-        try:
-            atomic_write_bytes(cache_path, json.dumps({
-                "version": OSM_CACHE_VERSION,
-                "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "center": [center_longitude, center_latitude],
-                "features": list(features),
-            }).encode("utf-8"))
-        except OSError:
-            pass
-    return features
-
-
-def nearby_buildings(latitude: float, longitude: float) -> list[dict[str, Any]]:
-    """Footprints used for analysis: OSM elements with accepted, current corrections applied."""
-    return apply_corrections(osm_buildings(latitude, longitude))
-
-
-def osm_buildings(latitude: float, longitude: float) -> list[dict[str, Any]]:
-    """Return cacheable GeoJSON features exactly as OSM serves them, with identifiers and tags.
-
-    Features are those with a wall within OSM_QUERY_RADIUS_M of the rounded
-    camera position, matching an Overpass ``around`` query at that point.
-    """
-    latitude_key, longitude_key = round(latitude, 4), round(longitude, 4)
-    features = _cell_buildings(math.floor(latitude_key / OSM_CELL_DEGREES), math.floor(longitude_key / OSM_CELL_DEGREES))
-    geometry = _facade_geometry()
-    distances = geometry.nearest_wall_distances(geometry.build_scene(list(features), latitude_key, longitude_key))
-    return [feature for feature, distance in zip(features, distances) if distance <= OSM_QUERY_RADIUS_M]
-
-
-def _facade_geometry() -> Any:
-    try:
-        return importlib.import_module(".facade_geometry", __package__)
-    except ImportError as error:
-        raise RuntimeError("Facade projection requires NumPy and pyproj. Run uv sync, then retry.") from error
-
-
-def _edge_is_shared_with_building(
-    feature: dict[str, Any], first: list[float], second: list[float], features: list[dict[str, Any]],
-    camera_latitude: float, camera_longitude: float,
-) -> bool:
-    """Reject a whole wall shared with an adjacent footprint as an internal wall."""
-    geometry = _facade_geometry()
-    np = __import__("numpy")
-    scene = geometry.build_scene(features, camera_latitude, camera_longitude)
-    start, end = geometry.project_points(camera_latitude, camera_longitude, np.array([first, second], dtype=np.float64))
-    feature_index = next((index for index, candidate in enumerate(features) if candidate is feature), -1)
-    return bool(geometry.shared_with_other_feature(scene, feature_index, start, end))
-
-
-def _render_scene_owners(
-    scene: Any, facades: list[Any], heading_degrees: float, width: int, height: int,
-) -> tuple[Any, Any, list[dict[str, Any]], dict[str, int]]:
-    """Rasterize visible walls nearest-first into an owner/depth buffer."""
-    np = __import__("numpy")
-    geometry = _facade_geometry()
-    depth_buffer = np.full((height, width), np.inf, dtype=np.float32)
-    owners = np.zeros((height, width), dtype=np.uint16)
-    candidate_features: list[dict[str, Any]] = []
-    ordinals: dict[str, int] = {}
-    facade_counts: dict[str, int] = {}
-    for facade in facades:
-        feature = scene.features[facade.feature_index]
-        osm_id = str(feature["properties"]["osm_id"])
-        if osm_id not in ordinals:
-            ordinals[osm_id] = len(candidate_features) + 1
-            candidate_features.append(feature)
-            facade_counts[osm_id] = 0
-        facade_counts[osm_id] += 1
-    for facade in sorted(facades, key=lambda item: item.distance):
-        feature = scene.features[facade.feature_index]
-        properties = feature.get("properties", {})
-        geometry.render_facade(
-            depth_buffer, owners, ordinals[str(properties["osm_id"])], facade, heading_degrees,
-            facade_render_height(properties) - CAMERA_HEIGHT_M, facade_bottom_height(properties) - CAMERA_HEIGHT_M,
-        )
-    return owners, depth_buffer, candidate_features, facade_counts
-
-
-def camera_up_vector(value: object) -> tuple[float, float, float] | None:
-    """A manifest's ``camera_up`` (world up in the panorama frame: x right, y up, z forward) as a unit vector, or None."""
-    if not isinstance(value, (list, tuple)) or len(value) != 3:
-        return None
-    if any(isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item) for item in value):
-        return None
-    length = math.hypot(*value)
-    return tuple(float(item) / length for item in value) if length > 1e-9 else None  # type: ignore[return-value]
-
-
-@lru_cache(maxsize=4)
-def _level_lookup(camera_up: tuple[float, float, float], width: int, height: int) -> tuple[Any, Any] | None:
-    """For each pixel of a tilted panorama, the row and column of a level rendering that shows the same direction.
-
-    The rotation is the viewer's ``levelMatrix``: the smallest one taking (0, 1, 0)
-    to ``camera_up``, which maps a level direction to the panorama's own frame, so
-    a panorama direction ``d`` is ``L^T d`` once leveled. None when the camera is
-    level enough, or so tilted that it has no horizon to restore.
-    """
-    np = __import__("numpy")
-    x, y, z = camera_up
-    if y < 0.5 or math.degrees(math.acos(min(1.0, y))) < LEVEL_MIN_TILT_DEGREES:
-        return None
-    k = 1 / (1 + y)
-    level = np.array([[1 - x * x * k, x, -x * z * k], [-x, y, -z], [-x * z * k, z, 1 - z * z * k]])
-    azimuth = ((np.arange(width) + 0.5) / width - 0.5) * 2 * math.pi
-    elevation = (0.5 - (np.arange(height) + 0.5) / height) * math.pi
-    cosine = np.cos(elevation)[:, None]
-    raw = np.stack(np.broadcast_arrays(np.sin(azimuth)[None, :] * cosine, np.sin(elevation)[:, None], np.cos(azimuth)[None, :] * cosine), axis=-1)
-    leveled = raw @ level  # row vectors: d^T L = (L^T d)^T
-    columns = np.floor((np.arctan2(leveled[..., 0], leveled[..., 2]) / (2 * math.pi) + 0.5) * width).astype(np.int64) % width
-    rows = np.clip(np.floor((0.5 - np.arcsin(np.clip(leveled[..., 1], -1, 1)) / math.pi) * height).astype(np.int64), 0, height - 1)
-    return rows, columns
-
-
-def _leveled(buffers: tuple[Any, ...], camera_up: tuple[float, float, float] | None) -> tuple[Any, ...]:
-    """Buffers rendered for a level camera, resampled to a tilted panorama's own frame."""
-    if camera_up is None:
-        return buffers
-    height, width = buffers[0].shape
-    lookup = _level_lookup(camera_up, width, height)
-    return buffers if lookup is None else tuple(buffer[lookup] for buffer in buffers)
-
-
-def _render_facade_owners(
-    features: list[dict[str, Any]], camera_latitude: float, camera_longitude: float, heading_degrees: float, width: int, height: int,
-    camera_up: tuple[float, float, float] | None = None,
-) -> tuple[Any, Any, list[dict[str, Any]], dict[str, int]]:
-    """Render all clear OSM walls into a pixel-accurate owner/depth buffer, in the frame of a camera tilted by ``camera_up``."""
-    geometry = _facade_geometry()
-    scene = geometry.build_scene(features, camera_latitude, camera_longitude)
-    owners, depth_buffer, candidates, facade_counts = _render_scene_owners(scene, geometry.visible_facades(scene), heading_degrees, width, height)
-    owners, depth_buffer = _leveled((owners, depth_buffer), camera_up)
-    return owners, depth_buffer, candidates, facade_counts
 
 
 def _sfm_depth_samples_from_payload(payload: object, image_id: str) -> list[dict[str, float]]:
@@ -629,14 +120,15 @@ def _sfm_depth_samples_from_payload(payload: object, image_id: str) -> list[dict
 
 def _sfm_depth_samples(data_root: Path, dataset_id: str, image_id: str) -> list[dict[str, float]]:
     """Load sparse metric depths written by the compatible SfM refinement cache."""
-    from .sfm_refinement import load_sfm_refinement
+    from .sfm_refinement import (
+        load_sfm_refinement,  # here: sfm_refinement imports this module
+    )
 
     return _sfm_depth_samples_from_payload(load_sfm_refinement(data_root, dataset_id, image_id), image_id)
 
 
 def _sfm_depth_conflicts(depth_buffer: Any, samples: list[dict[str, float]]) -> tuple[Any, Any, Any]:
     """Mark sparse 3D points that contradict an OSM facade's expected ray depth."""
-    np = __import__("numpy")
     known = np.zeros(depth_buffer.shape, dtype=bool)
     foreground = np.zeros(depth_buffer.shape, dtype=bool)
     background = np.zeros(depth_buffer.shape, dtype=bool)
@@ -661,252 +153,12 @@ def _sfm_depth_conflicts(depth_buffer: Any, samples: list[dict[str, float]]) -> 
     return known, foreground, background
 
 
-def inference_device(torch: Any) -> Any:
-    """Device for all model stages: BUILDING_ANALYSIS_DEVICE or the best available."""
-    configured = os.environ.get("BUILDING_ANALYSIS_DEVICE", "auto").strip().lower()
-    if configured == "auto":
-        if torch.cuda.is_available():
-            return torch.device("cuda")
-        mps = getattr(torch.backends, "mps", None)
-        return torch.device("mps" if mps is not None and mps.is_available() else "cpu")
-    try:
-        device = torch.device(configured)
-    except RuntimeError as error:
-        raise RuntimeError("BUILDING_ANALYSIS_DEVICE must be auto, cpu, cuda, cuda:<index> or mps.") from error
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("BUILDING_ANALYSIS_DEVICE requests CUDA, but PyTorch cannot see a CUDA GPU.")
-    return device
-
-
-def _segmentation_model_spec(torch: Any = None) -> tuple[str, str]:
-    """Choose an accurate street-scene model when the available GPU can hold it.
-
-    PyTorch is imported only for the automatic choice, which depends on the GPU.
-    """
-    requested = os.environ.get("BUILDING_ANALYSIS_MODEL", "auto").strip()
-    if requested == "high":
-        return HIGH_ACCURACY_MODEL_ID, "mask2former"
-    if requested == "balanced":
-        return GPU_MODEL_ID, "segformer"
-    if re.fullmatch(r"b[0-5]", requested):
-        return f"nvidia/segformer-{requested}-finetuned-cityscapes-1024-1024", "segformer"
-    if requested not in {"", "auto"}:
-        return requested, "mask2former" if "mask2former" in requested.lower() else "segformer"
-    torch = torch or _require_ml_dependencies()[1]
-    device = inference_device(torch)
-    if device.type == "cuda" and torch.cuda.get_device_properties(device).total_memory >= 12 * 1024 ** 3:
-        return HIGH_ACCURACY_MODEL_ID, "mask2former"
-    return (GPU_MODEL_ID, "segformer") if device.type == "cuda" else (CPU_MODEL_ID, "segformer")
-
-
-def _segmentation_tile_size(architecture: str) -> int:
-    """Edge of each perspective tile, which is also the model input resolution."""
-    default = MASK2FORMER_TILE_SIZE if architecture == "mask2former" else SEGFORMER_TILE_SIZE
-    configured = os.environ.get("BUILDING_ANALYSIS_TILE_SIZE", "").strip()
-    if not configured:
-        return default
-    try:
-        tile_size = int(configured)
-    except ValueError as error:
-        raise RuntimeError("BUILDING_ANALYSIS_TILE_SIZE must be an integer between 256 and 1024.") from error
-    if not 256 <= tile_size <= 1024:
-        raise RuntimeError("BUILDING_ANALYSIS_TILE_SIZE must be between 256 and 1024.")
-    return tile_size
-
-
-def _segmentation_batch_size() -> int:
-    configured = os.environ.get("BUILDING_ANALYSIS_BATCH_SIZE", "").strip()
-    if not configured:
-        return DEFAULT_SEGMENTATION_BATCH_SIZE
-    try:
-        batch_size = int(configured)
-    except ValueError as error:
-        raise RuntimeError(f"BUILDING_ANALYSIS_BATCH_SIZE must be an integer between 1 and {len(PERSPECTIVE_VIEWS)}.") from error
-    if not 1 <= batch_size <= len(PERSPECTIVE_VIEWS):
-        raise RuntimeError(f"BUILDING_ANALYSIS_BATCH_SIZE must be between 1 and {len(PERSPECTIVE_VIEWS)}.")
-    return batch_size
-
-
-def _segmentation_minimum_confidence() -> float:
-    configured = os.environ.get("BUILDING_ANALYSIS_MIN_CONFIDENCE", "0.30").strip()
-    try:
-        confidence = float(configured)
-    except ValueError as error:
-        raise RuntimeError("BUILDING_ANALYSIS_MIN_CONFIDENCE must be a number between 0 and 1.") from error
-    if not 0 < confidence <= 1:
-        raise RuntimeError("BUILDING_ANALYSIS_MIN_CONFIDENCE must be between 0 and 1.")
-    return confidence
-
-
-def _label_id(labels: dict[int, str], category: str) -> int | None:
-    return next(
-        (key for key, value in labels.items() if value == category or value.endswith(f"--{category}") or value.endswith(f"/{category}")),
-        None,
-    )
-
-
-@lru_cache(maxsize=4)
-def _load_segmentation_model(model_id: str, architecture: str, model_root: str, device_name: str, revision: str | None) -> tuple[Any, Any]:
-    _, torch, _, transformers = _require_ml_dependencies()
-    processor = transformers.AutoImageProcessor.from_pretrained(model_id, cache_dir=Path(model_root), revision=revision)
-    model_class = transformers.Mask2FormerForUniversalSegmentation if architecture == "mask2former" else transformers.SegformerForSemanticSegmentation
-    model = model_class.from_pretrained(model_id, cache_dir=Path(model_root), revision=revision).to(torch.device(device_name)).eval()
-    return processor, model
-
-
-def _cached_model_revision(model_id: str, model_root: Path, requested: str | None) -> str | None:
-    """Commit a model will load from the local Hugging Face cache, without loading it.
-
-    Stage cache keys need the revision before the model is loaded, so a cache
-    hit never loads it. Falls back to the requested revision for weights that
-    are not in the cache yet (they resolve on first download).
-    """
-    if requested and re.fullmatch(r"[0-9a-f]{40}", requested):
-        return requested
-    reference = model_root / f"models--{model_id.replace('/', '--')}" / "refs" / (requested or "main")
-    try:
-        return reference.read_text(encoding="utf-8").strip() or requested
-    except OSError:
-        return requested
-
-
-def _semantic_stage_identity(model_root: Path, panorama_sha256: str) -> dict[str, Any]:
-    """Everything the semantic confidences depend on; the minimum confidence is applied later."""
-    model_id, architecture = _segmentation_model_spec()
-    requested_revision = os.environ.get("BUILDING_ANALYSIS_MODEL_REVISION", "").strip() or None
-    return {
-        "version": SEMANTIC_STAGE_VERSION,
-        "panorama_sha256": panorama_sha256,
-        "analysis_width": ANALYSIS_MAX_WIDTH,
-        "model": model_id,
-        "architecture": architecture,
-        "revision": _cached_model_revision(model_id, model_root, requested_revision),
-        "tile_size": _segmentation_tile_size(architecture),
-        "views": [[round(yaw, 6), round(pitch, 6)] for yaw, pitch in PERSPECTIVE_VIEWS],
-        "field_of_view_degrees": PERSPECTIVE_FOV_DEGREES,
-    }
-
-
-def _tile_scores(
-    torch: Any, processor: Any, model: Any, architecture: str, tiles: Any, tile_size: int,
-    device: Any, building_label: int, vegetation_label: int,
-) -> tuple[Any, Any]:
-    """Per-pixel building and vegetation confidence for a batch of [0, 1] RGB tiles, on device."""
-    # Tiles are sampled at the model resolution on the device, so only the
-    # processor's rescaling and normalization are left to apply.
-    pixel_values = tiles * 255
-    if getattr(processor, "do_rescale", True):
-        pixel_values = pixel_values * processor.rescale_factor
-    if getattr(processor, "do_normalize", True):
-        mean = torch.tensor(processor.image_mean, device=device, dtype=tiles.dtype)[None, :, None, None]
-        std = torch.tensor(processor.image_std, device=device, dtype=tiles.dtype)[None, :, None, None]
-        pixel_values = (pixel_values - mean) / std
-    with torch.inference_mode(), torch.autocast(device_type=device.type, enabled=device.type == "cuda"):
-        output = model(pixel_values=pixel_values)
-        if architecture == "mask2former":
-            labels = torch.stack(processor.post_process_semantic_segmentation(output, target_sizes=[(tile_size, tile_size)] * len(tiles)))
-            return (labels == building_label).float(), (labels == vegetation_label).float()
-        logits = torch.nn.functional.interpolate(output.logits, size=(tile_size, tile_size), mode="bilinear", align_corners=False)
-        labels = logits.argmax(dim=1)
-        probabilities = torch.nn.functional.softmax(logits.float(), dim=1)
-        # Preserve the semantic winner while using its probability to
-        # reject uncertain single-view predictions at overlap seams.
-        building = probabilities[:, building_label] * (labels == building_label)
-        vegetation = probabilities[:, vegetation_label] * (labels == vegetation_label)
-        return building, vegetation
-
-
-def _panorama_tensor(torch: Any, panorama: Any, device: Any) -> Any:
-    """``(1, 3, H, W)`` float panorama in [0, 1] on ``device``."""
-    return torch.from_numpy(panorama).to(device).permute(2, 0, 1)[None].float() / 255
-
-
-def _load_analysis_panorama(image_path: Path) -> Any:
-    """Validated equirectangular RGB array at the analysis resolution (<= 2048 wide)."""
-    np = __import__("numpy")
-    Image = importlib.import_module("PIL.Image")
-    with Image.open(image_path) as source:
-        source = source.convert("RGB")
-        if source.width < 512 or source.height < 256:
-            raise ValueError("The panorama resolution is too low for building analysis (minimum 512x256).")
-        if not math.isclose(source.width / source.height, 2.0, rel_tol=0.03):
-            raise ValueError("The image is not a valid 2:1 equirectangular panorama.")
-        analysis_width = min(ANALYSIS_MAX_WIDTH, source.width)
-        # A writable array, so torch can share its memory on CPU.
-        return np.array(source.resize((analysis_width, analysis_width // 2), Image.Resampling.LANCZOS))
-
-
-def _semantic_confidences(panorama: Any, model_root: Path, progress: Callable[[str], None]) -> tuple[Any, Any, str, str, str | None]:
-    """Building and vegetation confidence (uint8, 255 = 1.0) for an analysis-resolution panorama."""
-    _, torch, _, _ = _require_ml_dependencies()
-    device = inference_device(torch)
-    model_id, architecture = _segmentation_model_spec(torch)
-    requested_revision = os.environ.get("BUILDING_ANALYSIS_MODEL_REVISION", "").strip() or None
-    progress(f"Loading {model_id} on {device.type.upper()}...")
-    processor, model = _load_segmentation_model(model_id, architecture, str(model_root.resolve()), str(device), requested_revision)
-    labels = {int(key): str(value).lower() for key, value in model.config.id2label.items()}
-    building_label = _label_id(labels, "building")
-    vegetation_label = _label_id(labels, "vegetation")
-    if building_label is None or vegetation_label is None:
-        raise RuntimeError("The downloaded model does not include building and vegetation labels.")
-    analysis_height, analysis_width = panorama.shape[:2]
-    tile_size = _segmentation_tile_size(architecture)
-    source = _panorama_tensor(torch, panorama, device)
-    # Several overlapping perspective views can reach one equirectangular
-    # pixel. Keep their strongest semantic evidence instead of a boolean union.
-    building_confidence = torch.zeros((analysis_height, analysis_width), dtype=torch.float32, device=device)
-    vegetation_confidence = torch.zeros_like(building_confidence)
-    batch_size = _segmentation_batch_size()
-    start = 0
-    while start < len(PERSPECTIVE_VIEWS):
-        stop = min(start + batch_size, len(PERSPECTIVE_VIEWS))
-        progress(f"Segmenting perspectives {start + 1}-{stop}/{len(PERSPECTIVE_VIEWS)} on {device.type.upper()}...")
-        try:
-            tiles = perspective_tiles_torch(torch, source, PERSPECTIVE_VIEWS[start:stop], tile_size, PERSPECTIVE_FOV_DEGREES)
-            building, vegetation = _tile_scores(
-                torch, processor, model, architecture, tiles, tile_size, device, building_label, vegetation_label,
-            )
-        except torch.cuda.OutOfMemoryError:
-            if batch_size == 1:
-                raise
-            # Small GPUs: retry the same tiles with half the batch.
-            torch.cuda.empty_cache()
-            batch_size = max(1, batch_size // 2)
-            continue
-        scores = torch.stack((building, vegetation), dim=1).float()
-        for offset, (yaw, pitch) in enumerate(PERSPECTIVE_VIEWS[start:stop]):
-            grid, visible = panorama_to_tile_grid(torch, analysis_width, analysis_height, yaw, pitch, PERSPECTIVE_FOV_DEGREES, device)
-            sampled = torch.nn.functional.grid_sample(scores[offset:offset + 1], grid, mode="bilinear", align_corners=False)[0]
-            building_confidence = torch.where(visible, torch.maximum(building_confidence, sampled[0]), building_confidence)
-            vegetation_confidence = torch.where(visible, torch.maximum(vegetation_confidence, sampled[1]), vegetation_confidence)
-        start = stop
-    resolved_revision = getattr(model.config, "_commit_hash", None) or requested_revision
-    return _quantized(building_confidence), _quantized(vegetation_confidence), device.type, model_id, resolved_revision
-
-
-def _quantized(confidence: Any) -> Any:
-    return (confidence.clamp(0, 1) * CONFIDENCE_SCALE).round().byte().cpu().numpy()
-
-
-def _confident(confidence: Any) -> Any:
-    """Apply the configured minimum confidence to a quantized confidence map."""
-    # Round half up: a quantized value q stands for confidences in [q - 0.5, q + 0.5) / 255.
-    return confidence >= int(_segmentation_minimum_confidence() * CONFIDENCE_SCALE + 0.5)
-
-
-def _segment_buildings(panorama: Any, model_root: Path, progress: Callable[[str], None]) -> tuple[Any, Any, int, str, str, str | None]:
-    """Uncached building and vegetation masks; used by benchmarks and evaluation."""
-    building, vegetation, device, model_id, revision = _semantic_confidences(panorama, model_root, progress)
-    return _confident(building), _confident(vegetation), int(panorama.shape[1]), device, model_id, revision
-
-
 def _absorb_narrow_runs(column_owner: Any, columns: Any, minimum: int) -> None:
     """Give facade slivers narrower than ``minimum`` columns to a wider neighbor.
 
     A footprint that projects onto a handful of columns inside a detected
     building is usually pose or OSM noise, not a separate visible facade.
     """
-    np = __import__("numpy")
     if len(columns) < 2:
         return
     values = column_owner[columns]
@@ -935,7 +187,6 @@ def _drop_fallback_slivers(labels: Any, outside_instances: Any, evidence: Any, b
     a footprint showing through a few columns there is typically a pose error
     or a sky/semantic false positive rather than a visible facade.
     """
-    np = __import__("numpy")
     fallback = outside_instances & evidence & (labels > 0)
     if not fallback.any():
         return labels
@@ -961,7 +212,6 @@ def _clean_fallback(labels: Any, evidence: Any, outside_instances: Any) -> Any:
     than ``FALLBACK_MIN_PIECE_SHARE`` of the panorama are dropped there and holes
     as small are closed; instance (SAM) pixels are left exactly as they are.
     """
-    np = __import__("numpy")
     from scipy import ndimage
 
     minimum = FALLBACK_MIN_PIECE_SHARE * labels.size
@@ -973,8 +223,11 @@ def _clean_fallback(labels: Any, evidence: Any, outside_instances: Any) -> Any:
     small = np.bincount(pieces.ravel()) < minimum
     small[0] = False
     kept = fallback & ~small[pieces]
-    holes = ndimage.label(ndimage.binary_fill_holes(kept) & ~kept)[0]
-    closable = np.bincount(holes.ravel()) < minimum
+    # Holes are the 4-connected pieces of the complement that do not touch the image border: the same pixels as
+    # binary_fill_holes(kept) & ~kept, found with one labeling instead of an iterative dilation.
+    holes, count = ndimage.label(~kept)
+    closable = np.bincount(holes.ravel(), minlength=count + 1) < minimum
+    closable[np.unique(np.concatenate((holes[0], holes[-1], holes[:, 0], holes[:, -1])))] = False
     closable[0] = False
     return (evidence & ~(fallback & small[pieces])) | (closable[holes] & named)
 
@@ -992,7 +245,8 @@ def _instance_labels(instance_map: Any, evidence: Any, owners: Any, bins: int) -
       in it and the label spans the instance's full height.
     * ``abstain``: the instance mostly lies where no footprint projects.
     """
-    np = __import__("numpy")
+    from scipy import ndimage
+
     width = owners.shape[1]
     labels = np.zeros_like(owners)
     count = int(instance_map.max()) + 1
@@ -1000,16 +254,22 @@ def _instance_labels(instance_map: Any, evidence: Any, owners: Any, bins: int) -
         instance_map[evidence].astype(np.int64) * bins + owners[evidence], minlength=count * bins,
     ).reshape(count, bins)
     minimum_run = max(1, round(width * INSTANCE_MIN_FACADE_DEGREES / 360))
+    # Each instance is examined inside its bounding box only, not over the whole panorama.
+    boxes = ndimage.find_objects(instance_map, max_label=count - 1)
 
-    def column_owners(mask: Any) -> tuple[Any, Any]:
-        """Each column of the instance named by the footprint projected most in it (walls are vertical)."""
-        rows, columns = np.nonzero(mask & evidence & (owners > 0))
+    def column_owners(mask: Any, box: tuple[slice, slice]) -> tuple[Any, Any]:
+        """Each column of the instance named by the footprint projected most in it (walls are vertical).
+
+        ``mask`` is the instance inside ``box``; the columns returned are panorama columns.
+        """
+        local_owners = owners[box]
+        rows, columns = np.nonzero(mask & evidence[box] & (local_owners > 0))
         column_votes = np.zeros((width, bins), dtype=np.int64)
-        np.add.at(column_votes, (columns, owners[rows, columns]), 1)
+        np.add.at(column_votes, (columns + box[1].start, local_owners[rows, columns]), 1)
         voted = np.flatnonzero(column_votes.sum(axis=1))
         column_owner = column_votes.argmax(axis=1)
         # Columns without projected votes take the nearest voted column.
-        instance_columns = np.flatnonzero(mask.any(axis=0))
+        instance_columns = np.flatnonzero(mask.any(axis=0)) + box[1].start
         position = np.clip(np.searchsorted(voted, instance_columns), 1, len(voted) - 1) if len(voted) > 1 else np.zeros(len(instance_columns), dtype=np.int64)
         if len(voted) > 1:
             left, right = voted[position - 1], voted[position]
@@ -1026,18 +286,19 @@ def _instance_labels(instance_map: Any, evidence: Any, owners: Any, bins: int) -
             continue
         best = int(np.argmax(votes[label, 1:])) + 1 if projected else 0
         share = float(votes[label, best] / projected) if projected else 0.0
-        mask = instance_map == label
-        owned = column_owners(mask) if projected >= INSTANCE_MIN_PROJECTED_SHARE * total else None
+        box = boxes[label - 1]
+        mask = instance_map[box] == label
+        owned = column_owners(mask, box) if projected >= INSTANCE_MIN_PROJECTED_SHARE * total else None
         if owned is None:
             mode, ordinals = "abstain", []
         elif share >= INSTANCE_MIN_OWNER_SHARE and not _second_facade(owned, best, votes[label], projected, width):
             mode, ordinals = "whole", [best]
-            labels[mask] = best
+            labels[box][mask] = best
         else:
             mode = "columns"
             column_owner, instance_columns = owned
             mask_rows, mask_columns = np.nonzero(mask)
-            labels[mask_rows, mask_columns] = column_owner[mask_columns]
+            labels[box][mask_rows, mask_columns] = column_owner[mask_columns + box[1].start]
             ordinals = sorted(int(value) for value in np.unique(column_owner[instance_columns]) if value)
         details.append({
             "instance": label, "evidence_pixels": total, "mode": mode,
@@ -1049,7 +310,6 @@ def _instance_labels(instance_map: Any, evidence: Any, owners: Any, bins: int) -
 def _second_facade(owned: tuple[Any, Any], best: int, votes: Any, projected: int, width: int) -> bool:
     """Whether a footprint other than ``best`` wins a continuous run of the instance's columns at least
     ``INSTANCE_SEAM_MIN_DEGREES`` wide while holding ``INSTANCE_SEAM_MIN_SHARE`` of its projected votes."""
-    np = __import__("numpy")
     column_owner, columns = owned
     if len(columns) < 2:
         return False
@@ -1071,7 +331,6 @@ def _continue_upward(labels: Any, evidence: Any, owners: Any, open_space: Any) -
     sees them. A pixel inherits the label below it only when it is building
     evidence, no projected footprint claims it, and ``open_space`` allows it.
     """
-    np = __import__("numpy")
     continued = labels.copy()
     allowed = evidence & (continued == 0) & (owners == 0) & open_space
     for row in range(continued.shape[0] - 2, -1, -1):
@@ -1079,16 +338,6 @@ def _continue_upward(labels: Any, evidence: Any, owners: Any, open_space: Any) -
         if take.any():
             continued[row, take] = continued[row + 1, take]
     return continued if np.any(continued != labels) else labels
-
-
-def _assign_buildings(
-    buildings: Any, vegetation: Any, features: list[dict[str, Any]], camera_latitude: float, camera_longitude: float, heading_degrees: float,
-    sfm_depth_samples: list[dict[str, float]] | None = None, instance_map: Any = None, instance_coverage: Any = None,
-) -> tuple[Any, Any, dict[str, dict[str, Any]]]:
-    return _assign_buildings_detailed(
-        buildings, vegetation, features, camera_latitude, camera_longitude, heading_degrees, sfm_depth_samples,
-        instance_map, instance_coverage,
-    )[:3]
 
 
 def _assign_buildings_detailed(
@@ -1099,9 +348,8 @@ def _assign_buildings_detailed(
 ) -> tuple[Any, Any, dict[str, dict[str, Any]], list[dict[str, Any]]]:
     """Name building pixels with footprints; append footprint diagnostics to ``diagnostics`` and put the projected
     walls (``owners``, ``depth``) in ``projection`` if given."""
-    np = __import__("numpy")
     height, width = buildings.shape
-    owners, depth_buffer, candidate_features, facade_counts = _render_facade_owners(
+    owners, depth_buffer, candidate_features, facade_counts = render_facade_owners(
         features, camera_latitude, camera_longitude, heading_degrees, width, height, camera_up,
     )
     if projection is not None:
@@ -1200,7 +448,6 @@ def _assign_buildings_detailed(
 
 def _bearing_range(columns: Any, width: int, heading_degrees: float) -> list[float]:
     """Compass bearings ``[from, to]`` (clockwise) spanned by panorama columns."""
-    np = __import__("numpy")
     angles = np.unique((np.asarray(columns) + 0.5) / width * 360.0)
     if len(angles) == 0:
         return []
@@ -1214,7 +461,6 @@ def _bearing_range(columns: Any, width: int, heading_degrees: float) -> list[flo
 
 def _instance_diagnostics(instance_map: Any, instance_links: list[dict[str, Any]], heading_degrees: float) -> list[dict[str, Any]]:
     """Visual instances that the footprints fail to explain."""
-    np = __import__("numpy")
     height, width = instance_map.shape
     minimum_pixels = FOOTPRINT_DIAGNOSTIC_MIN_SHARE * height * width
     diagnostics = []
@@ -1259,130 +505,16 @@ def _pose_diagnostic(inputs: Any, refined_pose: dict[str, Any]) -> dict[str, Any
     }
 
 
-def _shift_camera_position(latitude: float, longitude: float, east: float, north: float) -> tuple[float, float]:
-    try:
-        pyproj = importlib.import_module("pyproj")
-    except ImportError as error:
-        raise RuntimeError("Geographic projection requires pyproj. Run uv sync, then retry.") from error
-    distance = math.hypot(east, north)
-    if distance == 0:
-        return latitude, longitude
-    bearing = math.degrees(math.atan2(east, north))
-    shifted_longitude, shifted_latitude, _ = pyproj.Geod(ellps="WGS84").fwd(longitude, latitude, bearing, distance)
-    return float(shifted_latitude), float(shifted_longitude)
-
-
-def _is_overhead(properties: dict[str, Any]) -> bool:
-    building = str(properties.get("building", properties.get("building:part", ""))).strip().lower()
-    return building in OVERHEAD_BUILDING_TYPES or facade_bottom_height(properties) > CAMERA_HEIGHT_M
-
-
-def _pose_iou(
-    observed_buildings: Any, scene: Any, facades: list[Any], heading_degrees: float, camera_up: tuple[float, float, float] | None = None,
-) -> float:
-    height, width = observed_buildings.shape
-    projected, _, _, _ = _render_scene_owners(scene, facades, heading_degrees, width, height)
-    projected, = _leveled((projected,), camera_up)
-    projected = projected != 0
-    union = int((observed_buildings | projected).sum())
-    return int((observed_buildings & projected).sum()) / union if union else 0.0
-
-
-def _refine_camera_pose(
-    buildings: Any, features: list[dict[str, Any]], camera_latitude: float, camera_longitude: float, heading_degrees: float,
-    camera_up: tuple[float, float, float] | None = None,
-) -> dict[str, Any]:
-    """Refine noisy Mapillary GPS/heading only when facade evidence clearly agrees."""
-    geometry = _facade_geometry()
-    np = __import__("numpy")
-    full_scene = geometry.build_scene(features, camera_latitude, camera_longitude)
-    blocking = np.array([not _is_overhead(feature.get("properties", {})) for feature in features], dtype=bool)
-    repair = geometry.free_space_offset(full_scene, blocking, GPS_REPAIR_CLEARANCE_M, GPS_REPAIR_MAXIMUM_SHIFT_M)
-    base_east, base_north = repair if repair is not None else (0.0, 0.0)
-    gps_repair_m = round(math.hypot(base_east, base_north), 2)
-    wall_distances = geometry.nearest_wall_distances(full_scene.translated(base_east, base_north))
-    probe_features = [feature for feature, distance in zip(features, wall_distances) if distance <= POSE_SEARCH_MAX_FACADE_DISTANCE_M]
-    base_latitude, base_longitude = _shift_camera_position(camera_latitude, camera_longitude, base_east, base_north)
-    if not probe_features:
-        return {
-            "latitude": base_latitude, "longitude": base_longitude, "heading_degrees": heading_degrees,
-            "facade_iou": 0.0, "facade_iou_gain": 0.0, "runner_up_iou": 0.0, "gps_repair_m": gps_repair_m,
-            "accepted": False, "reason": "no_nearby_facades",
-        }
-    # A low-resolution, binary facade IoU is sufficient for a small local search
-    # and avoids turning semantic segmentation into an expensive pose optimizer.
-    # Wall visibility depends only on position, so it is solved once per offset
-    # in the fixed local frame and reused for every heading. A camera recorded
-    # inside a footprint searches around its repaired street position instead.
-    observed = buildings[::8, ::8]
-    probe_scene = geometry.build_scene(probe_features, camera_latitude, camera_longitude)
-    base_scene = probe_scene.translated(base_east, base_north)
-    original_score = _pose_iou(observed, base_scene, geometry.visible_facades(base_scene), heading_degrees, camera_up)
-    candidates = []
-    for east in POSE_SEARCH_OFFSETS_M:
-        for north in POSE_SEARCH_OFFSETS_M:
-            candidate_latitude, candidate_longitude = _shift_camera_position(camera_latitude, camera_longitude, base_east + east, base_north + north)
-            shifted_scene = probe_scene.translated(base_east + east, base_north + north)
-            shifted_facades = geometry.visible_facades(shifted_scene)
-            for heading_offset in POSE_SEARCH_HEADING_OFFSETS_DEG:
-                candidate_heading = heading_degrees + heading_offset
-                score = _pose_iou(observed, shifted_scene, shifted_facades, candidate_heading, camera_up)
-                candidates.append((
-                    score, -abs(east) - abs(north), -abs(heading_offset), candidate_latitude, candidate_longitude, candidate_heading,
-                    east, north, heading_offset,
-                ))
-    candidates.sort(reverse=True)
-    best_score, _, _, best_latitude, best_longitude, best_heading, best_east, best_north, best_offset = candidates[0]
-    # Ambiguity means a clearly *different* pose fits almost as well; the
-    # best pose's grid neighbors always score similarly on a smooth optimum.
-    runner_up = max(
-        (
-            candidate[0] for candidate in candidates[1:]
-            if math.hypot(candidate[6] - best_east, candidate[7] - best_north) > POSE_DISTINCT_POSITION_M
-            or abs(candidate[8] - best_offset) > POSE_DISTINCT_HEADING_DEG
-        ),
-        default=original_score,
-    )
-    gain = best_score - original_score
-    accepted = bool(
-        best_score >= POSE_MINIMUM_IOU
-        and gain >= POSE_MINIMUM_IOU_GAIN
-        and best_score - runner_up >= POSE_MINIMUM_RUNNER_UP_MARGIN
-    )
-    if not accepted:
-        best_latitude, best_longitude, best_heading = base_latitude, base_longitude, heading_degrees
-    if best_score < POSE_MINIMUM_IOU:
-        reason = "low_absolute_fit"
-    elif gain < POSE_MINIMUM_IOU_GAIN:
-        reason = "insufficient_gain"
-    elif best_score - runner_up < POSE_MINIMUM_RUNNER_UP_MARGIN:
-        reason = "ambiguous_best_pose"
-    else:
-        reason = "accepted"
-    return {
-        "latitude": best_latitude,
-        "longitude": best_longitude,
-        "heading_degrees": best_heading % 360.0,
-        "facade_iou": round(original_score, 4),
-        "facade_iou_gain": round(gain if accepted else 0.0, 4),
-        "best_facade_iou": round(best_score, 4),
-        "runner_up_iou": round(runner_up, 4),
-        "gps_repair_m": gps_repair_m,
-        "accepted": accepted,
-        "reason": reason,
-    }
-
-
 def preload_models(model_root: Path) -> dict[str, Any]:
     """Load every model the current configuration uses, e.g. at worker start-up."""
-    _, torch, _, _ = _require_ml_dependencies()
+    torch = require_torch()
     device = inference_device(torch)
-    model_id, architecture = _segmentation_model_spec(torch)
+    model_id, architecture = segmentation_model_spec(torch)
     revision = os.environ.get("BUILDING_ANALYSIS_MODEL_REVISION", "").strip() or None
-    _load_segmentation_model(model_id, architecture, str(model_root.resolve()), str(device), revision)
+    load_segmentation_model(model_id, architecture, str(model_root.resolve()), str(device), revision)
     settings = instance_settings()
     if settings.enabled:
-        _load_instance_models(settings.detector, settings.segmenter, str(model_root.resolve()), str(device))
+        load_instance_models(settings.detector, settings.segmenter, str(model_root.resolve()), str(device))
     return {"device": str(device), "segmentation_model": model_id, "instances": settings.as_configuration()}
 
 
@@ -1406,15 +538,18 @@ def instance_path(data_root: Path, dataset_id: str, image_id: str) -> Path:
 
 
 def analysis_configuration() -> dict[str, Any]:
+    requested_model = os.environ.get("BUILDING_ANALYSIS_MODEL", "auto").strip()
     return {
         "analysis_version": ANALYSIS_VERSION,
         "model_version": MODEL_VERSION,
-        "requested_model": os.environ.get("BUILDING_ANALYSIS_MODEL", "auto").strip(),
+        # Only where Mask2Former can run, so SegFormer analyses stay current.
+        **({"mask2former_scores_version": MASK2FORMER_SCORES_VERSION} if may_use_mask2former(requested_model) else {}),
+        "requested_model": requested_model,
         "requested_model_revision": os.environ.get("BUILDING_ANALYSIS_MODEL_REVISION", "").strip() or None,
         "tile_size": os.environ.get("BUILDING_ANALYSIS_TILE_SIZE", "").strip(),
         "minimum_confidence": os.environ.get("BUILDING_ANALYSIS_MIN_CONFIDENCE", "0.30").strip(),
         "camera_height_m": CAMERA_HEIGHT_M,
-        "perspective_yaws": len(_HORIZONTAL_YAWS),
+        "perspective_yaws": len(HORIZONTAL_YAWS),
         "perspective_pitch_degrees": list(PERSPECTIVE_PITCHES_DEG),
         "perspective_fov_degrees": PERSPECTIVE_FOV_DEGREES,
         "instances": instance_settings().as_configuration(),
@@ -1469,7 +604,6 @@ def _analysis_artifacts_match(
     try:
         if any(not path.is_file() or hashes.get(name) != file_sha256(path) for name, path in masks.items()):
             return False
-        Image = importlib.import_module("PIL.Image")
         for path in masks.values():
             with Image.open(path) as source:
                 if source.size != (width, height):
@@ -1539,15 +673,15 @@ def perception_configuration() -> dict[str, Any]:
     return {
         name: configuration[name]
         for name in (
-            "model_version", "requested_model", "requested_model_revision", "tile_size",
+            "model_version", "mask2former_scores_version", "requested_model", "requested_model_revision", "tile_size",
             "perspective_yaws", "perspective_pitch_degrees", "perspective_fov_degrees", "instances",
         )
+        if name in configuration
     }
 
 
 def perception_to_arrays(perception: Perception) -> dict[str, Any]:
     """Flat arrays for ``np.savez`` that ``perception_from_arrays`` restores."""
-    np = __import__("numpy")
     arrays = {
         "building": perception.building_confidence, "vegetation": perception.vegetation_confidence,
         "model": np.array(perception.model_id), "revision": np.array(perception.model_revision or ""),
@@ -1602,20 +736,19 @@ def perceive_panorama(data_root: Path, model_root: Path, image_path: Path, progr
     On a full stage-cache hit neither PyTorch nor Transformers is imported:
     together they hold about 500 MB for the life of the process.
     """
-    np = __import__("numpy")
     panorama_sha256 = file_sha256(image_path)
     decoded: list[Any] = []
 
     def panorama() -> Any:
         # Decoded at most once, and not at all when every stage is cached.
         if not decoded:
-            decoded.append(_load_analysis_panorama(image_path))
+            decoded.append(load_analysis_panorama(image_path))
         return decoded[0]
 
-    semantic_key = stage_key("semantic", _semantic_stage_identity(model_root, panorama_sha256))
+    semantic_key = stage_key("semantic", semantic_stage_identity(model_root, panorama_sha256))
     semantic = load_stage(data_root, "semantic", semantic_key)
     if semantic is None:
-        building, vegetation, device, model_id, model_revision = _semantic_confidences(panorama(), model_root, progress)
+        building, vegetation, device, model_id, model_revision = semantic_confidences(panorama(), model_root, progress)
         save_stage(
             data_root, "semantic", semantic_key, building=building, vegetation=vegetation,
             model=np.array(model_id), revision=np.array(model_revision or ""), device=np.array(device),
@@ -1632,12 +765,12 @@ def perceive_panorama(data_root: Path, model_root: Path, image_path: Path, progr
             "panorama_sha256": panorama_sha256,
             "analysis_width": ANALYSIS_MAX_WIDTH,
             "settings": settings.as_configuration(),
-            "detector_revision": _cached_model_revision(settings.detector, model_root, None),
-            "segmenter_revision": _cached_model_revision(settings.segmenter, model_root, None),
+            "detector_revision": cached_model_revision(settings.detector, model_root, None),
+            "segmenter_revision": cached_model_revision(settings.segmenter, model_root, None),
         })
         instances = load_stage(data_root, "instances", instance_key)
         if instances is None:
-            _, torch, _, _ = _require_ml_dependencies()
+            torch = require_torch()
             instance_map, detected_instances = segment_instances(panorama(), model_root, inference_device(torch), settings, progress)
             save_stage(data_root, "instances", instance_key, instance_map=instance_map, details=np.array(json.dumps(detected_instances)))
         else:
@@ -1659,12 +792,15 @@ def associate_panorama(
     """Refine the pose, name the perceived buildings with OSM footprints and publish the artifacts."""
     image_id = inputs.image_id
     if sfm_refinement is None:
-        from .sfm_refinement import load_sfm_refinement, sfm_path
+        from .sfm_refinement import (  # here: sfm_refinement imports this module
+            load_sfm_refinement,
+            sfm_path,
+        )
 
         if load_sfm_refinement(data_root, dataset_id, image_id) is None:
             sfm_path(data_root, dataset_id, image_id).unlink(missing_ok=True)
     input_sha256 = analysis_input_sha256(data_root, dataset_id, image, analysis_configuration())
-    buildings, vegetation = _confident(perception.building_confidence), _confident(perception.vegetation_confidence)
+    buildings, vegetation = confident(perception.building_confidence), confident(perception.vegetation_confidence)
     instance_map = perception.instance_map
     coverage = None
     if instance_map is not None:
@@ -1673,7 +809,7 @@ def associate_panorama(
     # Detected instances exclude sky and trees the semantic mask can confuse
     # with facades, which makes a cleaner target for the pose search.
     pose_target = buildings & (instance_map > 0) if instance_map is not None and instance_map.any() else buildings
-    refined_pose = _refine_camera_pose(pose_target, features, inputs.latitude, inputs.longitude, inputs.heading, inputs.camera_up)
+    refined_pose = refine_camera_pose(pose_target, features, inputs.latitude, inputs.longitude, inputs.heading, inputs.camera_up)
     progress("Associating building masks with OpenStreetMap footprints...")
     diagnostics: list[dict[str, Any]] = []
     projection: dict[str, Any] = {}
@@ -1686,7 +822,10 @@ def associate_panorama(
     )
     # How far each building's mask agrees with its projected walls: the views a model should not read are flagged
     # here, with a reason, and left out of the crops (city_analyser.mask_quality).
-    from .mask_quality import camera_inside_footprint, score_views
+    from .mask_quality import (  # here: mask_quality imports this module
+        camera_inside_footprint,
+        score_views,
+    )
 
     inside = camera_inside_footprint(features, float(refined_pose["latitude"]), float(refined_pose["longitude"]))
     for ordinal, quality in score_views(assignments, facade_assignments, projection["owners"], projection["depth"], building_ids, inside).items():
@@ -1698,14 +837,8 @@ def associate_panorama(
         diagnostics.append(pose_diagnostic)
     links_by_instance = {link["instance"]: link for link in instance_links}
     visual_instances = [{**detected, **links_by_instance.get(detected["instance"], {"osm_ids": []})} for detected in perception.detected_instances]
-    Image = importlib.import_module("PIL.Image")
-    id_output, facade_output = io.BytesIO(), io.BytesIO()
-    Image.fromarray(assignments.astype("uint16")).save(id_output, format="PNG")
-    Image.fromarray(facade_assignments.astype("uint16")).save(facade_output, format="PNG")
-    instance_output = None
-    if instance_map is not None:
-        instance_output = io.BytesIO()
-        Image.fromarray(instance_map.astype("uint16")).save(instance_output, format="PNG")
+    id_mask, facade_mask = mask_png(assignments), mask_png(facade_assignments)
+    instance_mask = mask_png(instance_map) if instance_map is not None else None
     metadata = {
         "version": ANALYSIS_VERSION,
         "image_id": image_id,
@@ -1715,11 +848,11 @@ def associate_panorama(
         "model_revision": perception.model_revision,
         "model_version": MODEL_VERSION,
         "analysis_configuration": analysis_configuration(),
-        "segmentation_minimum_confidence": _segmentation_minimum_confidence(),
+        "segmentation_minimum_confidence": segmentation_minimum_confidence(),
         "device": perception.device,
         "input_sha256": input_sha256,
         "sfm_input_sha256": sfm_input_sha256(data_root, dataset_id, image_id),
-        "image_quality": panorama_quality(inputs.image_path),
+        "image_quality": panorama_quality(inputs.image_path, data_root),
         "heading_degrees": inputs.heading,
         # The tilt the projection was leveled with: anything that re-renders the walls must use the same.
         "camera_up": list(inputs.camera_up) if inputs.camera_up is not None else None,
@@ -1734,8 +867,7 @@ def associate_panorama(
         "footprint_diagnostics": diagnostics,
     }
     metadata = publish_analysis_artifacts(
-        data_root, dataset_id, image_id, metadata, id_output.getvalue(), facade_output.getvalue(),
-        instance_output.getvalue() if instance_output is not None else None,
+        data_root, dataset_id, image_id, metadata, id_mask, facade_mask, instance_mask,
     )
     progress(f"Analysis complete: {len(building_ids)} buildings matched.")
     return metadata
@@ -1767,9 +899,8 @@ def analyze_panorama(
 @lru_cache(maxsize=8)
 def _decoded_mask(path: str, sha256: str) -> Any:
     """Decoded uint16 mask; ``sha256`` is the digest load_analysis just validated."""
-    Image = importlib.import_module("PIL.Image")
     with Image.open(path) as source:
-        values = __import__("numpy").asarray(source)
+        values = np.asarray(source)
     values.setflags(write=False)
     return values
 
@@ -1780,23 +911,27 @@ def _validated_mask(data_root: Path, dataset_id: str, image_id: str, metadata: d
     return _decoded_mask(str(path), str(metadata["artifact_sha256"]["facade_mask" if inferred else "id_mask"]))
 
 
+def mask_png(values: Any, dtype: str = "uint16", compress_level: int = 6) -> bytes:
+    """Encode a label mask as a lossless grayscale PNG.
+
+    Masks are long runs of one label, so run-length deflate is about 30% faster than Pillow's default and
+    slightly smaller; decoding is unchanged.
+    """
+    output = io.BytesIO()
+    Image.fromarray(values.astype(dtype)).save(output, format="PNG", compress_level=compress_level, compress_type=zlib.Z_RLE)
+    return output.getvalue()
+
+
 @lru_cache(maxsize=64)
 def _encoded_building_mask(path: str, sha256: str, ordinal: int | None) -> bytes:
-    np = __import__("numpy")
-    Image = importlib.import_module("PIL.Image")
     values = _decoded_mask(path, sha256)
-    mask = np.where(values > 0 if ordinal is None else values == ordinal, 255, 0).astype("uint8")
-    output = io.BytesIO()
     # Served to the browser only; fast compression keeps selection responsive.
-    Image.fromarray(mask).save(output, format="PNG", compress_level=1)
-    return output.getvalue()
+    return mask_png(np.where(values > 0 if ordinal is None else values == ordinal, 255, 0), "uint8", compress_level=1)
 
 
 @lru_cache(maxsize=16)
 def _encoded_instance_overlay(path: str, sha256: str) -> bytes:
     """RGBA overlay with one stable color per visual instance (transparent elsewhere)."""
-    np = __import__("numpy")
-    Image = importlib.import_module("PIL.Image")
     labels = _decoded_mask(path, sha256).astype(np.int64)
     # Golden-angle hues keep neighboring labels visually distinct.
     hues = (np.arange(int(labels.max()) + 1) * 137.508) % 360

@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image, ImageDraw
 
-from evaluation import cache
 from city_analyser.panorama_geometry import panorama_to_tile_grid, perspective_tile
+from evaluation import cache
 
 ANNOTATION_ROOT = Path(__file__).resolve().parent / "annotations"
 ANNOTATION_SEGMENTER = "facebook/sam2.1-hiera-large"
@@ -37,11 +38,11 @@ def load_all() -> list[dict[str, Any]]:
 
 
 def _panorama(annotation: dict[str, Any]) -> np.ndarray:
-    from city_analyser import building_analysis
+    from city_analyser import semantic_segmentation
 
     manifest = json.loads((Path("data") / annotation["dataset"] / "manifest.json").read_text(encoding="utf-8"))
     image = next(item for item in manifest["images"] if item["id"] == annotation["image"])
-    return building_analysis._load_analysis_panorama(Path("data") / annotation["dataset"] / image["local_file"])
+    return semantic_segmentation.load_analysis_panorama(Path("data") / annotation["dataset"] / image["local_file"])
 
 
 def view_image(annotation: dict[str, Any], view: dict[str, Any]) -> np.ndarray:
@@ -51,15 +52,14 @@ def view_image(annotation: dict[str, Any], view: dict[str, Any]) -> np.ndarray:
 
 @lru_cache(maxsize=1)
 def _segmenter() -> tuple[Any, Any]:
-    transformers = __import__("transformers")
+    import transformers
     processor = transformers.Sam2Processor.from_pretrained(ANNOTATION_SEGMENTER, cache_dir="models")
     model = transformers.Sam2Model.from_pretrained(ANNOTATION_SEGMENTER, cache_dir="models").eval()
     return processor, model
 
 
 def _prompt_masks(tile: np.ndarray, prompts: list[dict[str, Any]]) -> list[np.ndarray]:
-    torch = __import__("torch")
-    Image = __import__("PIL.Image", fromlist=["Image"])
+    import torch
     processor, model = _segmenter()
     masks = []
     for prompt in prompts:
@@ -75,7 +75,7 @@ def _prompt_masks(tile: np.ndarray, prompts: list[dict[str, Any]]) -> list[np.nd
 
 
 def _to_panorama(mask: np.ndarray, view: dict[str, Any]) -> np.ndarray:
-    torch = __import__("torch")
+    import torch
     grid, visible = panorama_to_tile_grid(
         torch, ANALYSIS_WIDTH, ANALYSIS_WIDTH // 2, math.radians(view["yaw"]), math.radians(view["pitch"]), view["fov"], "cpu",
     )
@@ -84,7 +84,7 @@ def _to_panorama(mask: np.ndarray, view: dict[str, Any]) -> np.ndarray:
 
 
 def view_visibility(view: dict[str, Any]) -> np.ndarray:
-    torch = __import__("torch")
+    import torch
     _, visible = panorama_to_tile_grid(
         torch, ANALYSIS_WIDTH, ANALYSIS_WIDTH // 2, math.radians(view["yaw"]), math.radians(view["pitch"]), view["fov"], "cpu",
     )
@@ -131,8 +131,6 @@ def ground_truth(annotation: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
 
 def render_view_for_annotation(annotation: dict[str, Any], view_index: int, destination: Path) -> None:
     """Tile with a labeled 64 px grid, to read box coordinates from."""
-    Image = __import__("PIL.Image", fromlist=["Image"])
-    ImageDraw = __import__("PIL.ImageDraw", fromlist=["ImageDraw"])
     view = annotation["views"][view_index]
     image = Image.fromarray(view_image(annotation, view))
     draw = ImageDraw.Draw(image)
@@ -146,7 +144,6 @@ def render_view_for_annotation(annotation: dict[str, Any], view_index: int, dest
 
 
 def render_ground_truth(annotation: dict[str, Any], destination: Path) -> None:
-    Image = __import__("PIL.Image", fromlist=["Image"])
     truth, _ = ground_truth(annotation)
     panorama = _panorama(annotation).astype(np.float32)
     palette = np.random.default_rng(7).integers(40, 255, (int(truth.max()) + 1, 3))

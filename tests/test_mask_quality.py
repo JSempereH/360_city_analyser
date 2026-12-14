@@ -5,7 +5,13 @@ from pathlib import Path
 
 import numpy as np
 
-from city_analyser.mask_quality import assess, camera_inside_footprint, evaluate, labels_from_curation, view_signals
+from city_analyser.mask_quality import (
+    assess,
+    camera_inside_footprint,
+    evaluate,
+    labels_from_curation,
+    view_signals,
+)
 
 HEIGHT, WIDTH = 180, 360  # one pixel per degree
 

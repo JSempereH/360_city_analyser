@@ -21,7 +21,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from shapely.geometry import shape
+
 from .analysis_cache import atomic_write_json, canonical_json_sha256
+from .geo import EARTH_RADIUS_M
 
 OSM_ELEMENT_ID = re.compile(r"^(node|way|relation)/[1-9][0-9]*$")
 # Buildings in analyses and reports: OSM elements, and the parts a reviewed
@@ -34,7 +37,6 @@ SOURCES = {"manual", "pipeline", "cadastre"}
 DECISIONS = {"accepted", "rejected"}
 # A correction may move a footprint, not attach it to a different building.
 MAXIMUM_CENTROID_SHIFT_M = 50.0
-EARTH_RADIUS_M = 6_371_008.8
 
 _write_lock = threading.Lock()
 _record_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
@@ -103,19 +105,18 @@ def _validated_geometry(geometry: object) -> dict[str, Any]:
     if not isinstance(geometry, dict) or geometry.get("type") not in {"Polygon", "MultiPolygon"}:
         raise CorrectionError("a footprint correction must be a GeoJSON Polygon or MultiPolygon")
     try:
-        shape = __import__("shapely.geometry", fromlist=["shape"]).shape(geometry)
+        polygon = shape(geometry)
     except (TypeError, ValueError, KeyError, IndexError, AttributeError) as error:
         raise CorrectionError(f"invalid footprint geometry: {error}") from error
-    if shape.is_empty or not shape.is_valid or shape.area <= 0:
+    if polygon.is_empty or not polygon.is_valid or polygon.area <= 0:
         raise CorrectionError("the footprint geometry must be a valid, non-empty polygon")
-    west, south, east, north = shape.bounds
-    if not all(math.isfinite(value) for value in shape.bounds) or west < -180 or east > 180 or south < -90 or north > 90:
+    west, south, east, north = polygon.bounds
+    if not all(math.isfinite(value) for value in polygon.bounds) or west < -180 or east > 180 or south < -90 or north > 90:
         raise CorrectionError("footprint coordinates must be longitude/latitude degrees")
     return json.loads(json.dumps(geometry))
 
 
 def _centroid_distance_m(first: dict[str, Any], second: dict[str, Any]) -> float:
-    shape = __import__("shapely.geometry", fromlist=["shape"]).shape
     a, b = shape(first).centroid, shape(second).centroid
     mean_latitude = math.radians((a.y + b.y) / 2)
     east = math.radians(b.x - a.x) * math.cos(mean_latitude) * EARTH_RADIUS_M
@@ -127,7 +128,6 @@ def _validated_parts(base_geometry: dict[str, Any], parts: object) -> list[dict[
     if not isinstance(parts, list) or not 2 <= len(parts) <= MAXIMUM_PARTS:
         raise CorrectionError(f"a split needs between 2 and {MAXIMUM_PARTS} parts")
     validated = [_validated_geometry(part) for part in parts]
-    shape = __import__("shapely.geometry", fromlist=["shape"]).shape
     shapes = [shape(part) for part in validated]
     for index, first in enumerate(shapes):
         if _centroid_distance_m(base_geometry, validated[index]) > MAXIMUM_CENTROID_SHIFT_M:

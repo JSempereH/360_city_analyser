@@ -9,7 +9,7 @@ three severities, is deterministic for a given seed, and acts on an RGB
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import numpy as np
 from scipy.ndimage import uniform_filter1d

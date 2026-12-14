@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from city_analyser import building_analysis, tile_cache
+from city_analyser import osm_footprints, tile_cache
 
 PNG = b"\x89PNG\r\n\x1a\nrest-of-a-tile"
 
@@ -46,18 +46,18 @@ class StaleFootprintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory)
             path = cache / "40430_-3694.json"
-            path.write_text(json.dumps({"version": building_analysis.OSM_CACHE_VERSION, "features": [{"id": "way/1"}]}))
+            path.write_text(json.dumps({"version": osm_footprints.OSM_CACHE_VERSION, "features": [{"id": "way/1"}]}))
             old = time.time() - 400 * 86_400
             os.utime(path, (old, old))
-            building_analysis._cell_buildings.cache_clear()
+            osm_footprints.cell_buildings.cache_clear()
             try:
-                with patch.object(building_analysis, "_osm_cache_directory", return_value=cache), \
-                        patch.object(building_analysis, "_download_buildings", side_effect=RuntimeError("offline")):
-                    self.assertEqual(building_analysis._cell_buildings(40430, -3694), ({"id": "way/1"},))
+                with patch.object(osm_footprints, "_osm_cache_directory", return_value=cache), \
+                        patch.object(osm_footprints, "_download_buildings", side_effect=RuntimeError("offline")):
+                    self.assertEqual(osm_footprints.cell_buildings(40430, -3694), ({"id": "way/1"},))
                     with self.assertRaises(RuntimeError):
-                        building_analysis._cell_buildings(40431, -3694)
+                        osm_footprints.cell_buildings(40431, -3694)
             finally:
-                building_analysis._cell_buildings.cache_clear()
+                osm_footprints.cell_buildings.cache_clear()
 
 
 if __name__ == "__main__":

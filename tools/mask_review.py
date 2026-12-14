@@ -36,15 +36,16 @@ def _views(dataset_dir: Path) -> dict[str, list[dict]]:
 
 def _projected(analysis: dict, image: dict, building_id: str, width: int, height: int) -> np.ndarray | None:
     """Pixels where the building's OSM walls project, from the pose the analysis used."""
-    from city_analyser.building_analysis import _render_facade_owners, camera_up_vector, nearby_buildings
     from city_analyser.multi_view_analysis import panorama_coordinates
+    from city_analyser.osm_footprints import nearby_buildings
+    from city_analyser.wall_rendering import camera_up_vector, render_facade_owners
 
     pose = analysis.get("refined_pose") or {}
     longitude, latitude = panorama_coordinates(image)
     heading = pose["heading_degrees"] if pose.get("accepted") else float(image["computed_compass_angle_deg"])
     camera = (pose.get("latitude", latitude), pose.get("longitude", longitude))
     features = nearby_buildings(latitude, longitude)
-    owners, _, candidates, _ = _render_facade_owners(features, camera[0], camera[1], heading, width, height, camera_up_vector(analysis.get("camera_up")))
+    owners, _, candidates, _ = render_facade_owners(features, camera[0], camera[1], heading, width, height, camera_up_vector(analysis.get("camera_up")))
     for ordinal, feature in enumerate(candidates, start=1):
         if feature["properties"].get("osm_id") == building_id:
             return owners == ordinal
@@ -188,7 +189,7 @@ PALETTE = [(255, 140, 30), (40, 160, 255), (60, 200, 90), (230, 60, 160), (250, 
 
 
 def overview(dataset_dir: Path, output: Path) -> None:
-    """One image per panorama: every building mask in its own color, labelled, with compass bearings."""
+    """One image per panorama: every building mask in its own color, labeled, with compass bearings."""
     from PIL import ImageFont  # noqa: F401  (default bitmap font)
 
     manifest = {str(image["id"]): image for image in json.loads((dataset_dir / "manifest.json").read_text())["images"]}
@@ -238,7 +239,7 @@ def main() -> None:
     parser.add_argument("--building", action="append")
     parser.add_argument("--min-pixels", type=int, default=0, help="skip views whose mask is smaller")
     parser.add_argument("--full", action="store_true", help="one image per view: the whole panorama with compass bearings")
-    parser.add_argument("--overview", action="store_true", help="one image per panorama with every building mask labelled")
+    parser.add_argument("--overview", action="store_true", help="one image per panorama with every building mask labeled")
     parser.add_argument("--presentation", action="store_true", help="one image per exported crop, framed as the viewer's presentation mode shows it")
     args = parser.parse_args()
     dataset_dir = args.data_root / args.dataset
@@ -270,8 +271,8 @@ def main() -> None:
                 analysis = analyses[view["image"]]
                 pose = analysis.get("refined_pose") or {}
                 heading = pose["heading_degrees"] if pose.get("accepted") else float(manifest[view["image"]]["computed_compass_angle_deg"])
-                from city_analyser.building_analysis import nearby_buildings
                 from city_analyser.multi_view_analysis import panorama_coordinates
+                from city_analyser.osm_footprints import nearby_buildings
 
                 longitude, latitude = panorama_coordinates(manifest[view["image"]])
                 camera = (pose.get("latitude", latitude), pose.get("longitude", longitude))

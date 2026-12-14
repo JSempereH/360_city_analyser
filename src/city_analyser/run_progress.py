@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageDraw
+
 from .analysis_cache import atomic_write_json
 from .run_ledger import DONE, FAILED, SKIPPED, ledger_path
 
@@ -41,7 +43,6 @@ def progress_path(data_root: Path, dataset_id: str) -> Path:
 
 class ProgressTracker:
     """Counts, rate and ETA of one run, persisted atomically at most every few seconds."""
-
     def __init__(self, path: Path, total: int, already_done: int, meta: dict[str, Any], clock: Any = time.monotonic):
         self.path, self.total, self.meta, self._clock = path, total, meta, clock
         self.already_done = already_done
@@ -160,8 +161,6 @@ def _position(image: dict[str, Any]) -> tuple[float, float] | None:
 
 def render_map(images: list[dict[str, Any]], statuses: dict[str, str], width: int = 1100, height: int | None = None) -> bytes:
     """PNG of every panorama position, colored by status; pending is drawn first so finished work stays visible."""
-    from PIL import Image, ImageDraw
-
     points = [(p, statuses.get(str(image["id"]), "pending")) for image in images if (p := _position(image)) is not None]
     if not points:
         return _png(Image.new("RGB", (width, height or 300), (20, 33, 61)))

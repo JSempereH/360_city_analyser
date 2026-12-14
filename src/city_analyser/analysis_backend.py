@@ -12,28 +12,30 @@ from __future__ import annotations
 import io
 import json
 import os
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
+
+import numpy as np
 
 from .analysis_cache import file_sha256
 from .building_analysis import (
     Perception,
     analyze_panorama,
     associate_panorama,
-    nearby_buildings,
     panorama_inputs,
     perceive_panorama,
     perception_configuration,
     perception_from_arrays,
     perception_to_arrays,
 )
+from .osm_footprints import nearby_buildings
 from .stage_cache import load_stage, save_stage, stage_key
-
 
 REMOTE_PERCEPTION_PATH = "/api/v2/perception"
 PROTOCOL_VERSION = 2
@@ -124,7 +126,6 @@ def _remote_perception(backend: AnalysisBackend, image_path: Path, progress: Cal
         raise RuntimeError(f"Remote analysis could not be reached: {error}") from error
     if not content.startswith(NPZ_SIGNATURE):
         raise RuntimeError("Remote analysis returned an invalid response.")
-    np = __import__("numpy")
     try:
         with np.load(io.BytesIO(content), allow_pickle=False) as stored:
             arrays = {name: stored[name] for name in stored.files}

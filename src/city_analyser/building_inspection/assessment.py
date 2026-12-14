@@ -8,9 +8,7 @@ from collections import defaultdict
 from typing import Any
 
 from ..multi_view_analysis import maximum_independent_indices
-
 from .models import AssessmentCheck, EvidenceCollection, RankedView
-
 
 ASSESSMENT_VERSION = 2
 MINIMUM_INDEPENDENT_BASELINE_M = 3.0

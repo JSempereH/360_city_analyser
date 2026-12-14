@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from city_analyser import building_analysis
+from city_analyser import building_analysis, osm_footprints
 from city_analyser import footprint_corrections as corrections
 from city_analyser.footprint_issues import affected_panoramas, footprint_issues
 
@@ -26,7 +27,7 @@ def polygon(west, south, east, north):
 
 class OsmMetadataTests(unittest.TestCase):
     def test_features_keep_version_timestamp_and_changeset_but_not_the_user(self):
-        feature = building_analysis._feature_from_osm(osm_way())
+        feature = osm_footprints._feature_from_osm(osm_way())
 
         properties = feature["properties"]
         self.assertEqual((properties["osm_version"], properties["osm_timestamp"], properties["osm_changeset"]), (3, "2024-05-01T10:00:00Z", 1234))
@@ -51,8 +52,8 @@ class OsmMetadataTests(unittest.TestCase):
             def read(self):
                 return xml
 
-        with patch.object(building_analysis, "urlopen", return_value=Response()):
-            features = building_analysis._download_buildings_from_osm_api(0, 0, 50)
+        with patch.object(osm_footprints, "urlopen", return_value=Response()):
+            features = osm_footprints._download_buildings_from_osm_api(0, 0, 50)
 
         self.assertEqual(features[0]["properties"]["osm_version"], 5)
         self.assertEqual(features[0]["properties"]["osm_changeset"], 88)
@@ -65,7 +66,7 @@ class CorrectionStoreTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.addCleanup(self.directory.cleanup)
-        self.feature = building_analysis._feature_from_osm(osm_way())
+        self.feature = osm_footprints._feature_from_osm(osm_way())
         self.moved = polygon(-0.00008, 0.0001, 0.00012, 0.0003)
 
     def propose(self, geometry=None, **overrides):
@@ -93,7 +94,7 @@ class CorrectionStoreTests(unittest.TestCase):
     def test_new_osm_version_makes_the_correction_stale(self):
         self.propose()
         corrections.review("way/99", 1, "accepted", "reviewer")
-        newer = building_analysis._feature_from_osm(osm_way(version=4))
+        newer = osm_footprints._feature_from_osm(osm_way(version=4))
 
         applied = corrections.apply_corrections([newer])[0]
 
@@ -151,7 +152,11 @@ class CorrectionStoreTests(unittest.TestCase):
     def test_osm_export_is_a_never_uploadable_josm_layer_of_accepted_corrections(self):
         from xml.etree import ElementTree
 
-        from city_analyser.footprint_cli import accepted_corrections, as_geojson, as_osm_xml
+        from city_analyser.footprint_cli import (
+            accepted_corrections,
+            as_geojson,
+            as_osm_xml,
+        )
 
         self.propose()
         self.assertEqual(accepted_corrections(), [])
@@ -195,7 +200,11 @@ class CorrectionStoreTests(unittest.TestCase):
     def test_split_exports_one_way_per_part(self):
         from xml.etree import ElementTree
 
-        from city_analyser.footprint_cli import accepted_corrections, as_geojson, as_osm_xml
+        from city_analyser.footprint_cli import (
+            accepted_corrections,
+            as_geojson,
+            as_osm_xml,
+        )
 
         halves = [polygon(-0.0001, 0.0001, 0.0, 0.0003), polygon(0.0, 0.0001, 0.0001, 0.0003)]
         corrections.propose(self.feature, None, "manual", "tester", "party wall", parts=halves)
@@ -241,7 +250,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual([item["instance"] for item in diagnostics[1]["instances"]], [2, 3])
 
     def test_projected_footprint_without_building_evidence_is_unsupported(self):
-        feature = building_analysis._feature_from_osm(osm_way())
+        feature = osm_footprints._feature_from_osm(osm_way())
         empty = np.zeros((512, 1024), dtype=bool)
         diagnostics = []
 
@@ -252,7 +261,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(diagnostics[0]["building_share"], 0.0)
 
     def test_tree_occluded_footprint_is_not_reported(self):
-        feature = building_analysis._feature_from_osm(osm_way())
+        feature = osm_footprints._feature_from_osm(osm_way())
         empty = np.zeros((512, 1024), dtype=bool)
         diagnostics = []
 
@@ -318,6 +327,58 @@ class IssueQueueTests(unittest.TestCase):
         self.assertEqual(result["geometry"]["type"], "Polygon")
         self.assertEqual((missing["views"], missing["geometry"]), ([], None))
 
+    def write_views(self, root, image_id, buildings, version=None):
+        path = root / "city" / "analysis" / f"{image_id}.json"
+        metadata = json.loads(path.read_text())
+        metadata["building_ids"] = {
+            str(ordinal): {"osm_id": osm_id, "pixels": pixels, "confidence": 0.5, "facades": 1, "footprint_geometry": polygon(0, 0, 0.0001 * ordinal, 0.0001)}
+            for ordinal, (osm_id, pixels) in enumerate(buildings, start=1)
+        }
+        if version is not None:
+            metadata["version"] = version
+        path.write_text(json.dumps(metadata))
+
+    def test_the_analysis_index_answers_like_a_scan_of_every_analysis(self):
+        from city_analyser import footprint_issues as issues_module
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {"BUILDING_ANALYSIS_FOOTPRINT_CORRECTIONS_DIR": str(Path(directory) / "corrections")}):
+            root = Path(directory)
+            for index in range(12):
+                self.write_analysis(root, "city", f"p-{index}", 0.0001 * index, [
+                    {"type": "unsupported_footprint", "osm_id": f"way/{index % 3 + 1}", "projected_pixels": 9000, "building_share": 0.0, "vegetation_share": 0.0},
+                    {"type": "unexplained_instance", "instance": 1, "evidence_pixels": 100 * (index % 4), "projected_share": 0.0, "bearings": [0.0, 1.0]},
+                ])
+                self.write_views(root, f"p-{index}", [(f"way/{index % 3 + 1}", 10 * (index % 5)), ("way/7", 5)], version=None if index != 4 else 1)
+            (root / "city" / "analysis" / "p-0-sfm.json").write_text(json.dumps({"version": 3}))
+            (root / "city" / "analysis" / "orphan.json").write_text((root / "city" / "analysis" / "p-1.json").read_text())
+
+            indexed = (issues_module.footprint_issues(root, "city"), [issues_module.building_views(root, "city", f"way/{n}") for n in (1, 2, 3, 7, 99)])
+            with patch.object(issues_module.analysis_index, "refresh", side_effect=sqlite3.OperationalError("no index")):
+                scanned = (issues_module.footprint_issues(root, "city"), [issues_module.building_views(root, "city", f"way/{n}") for n in (1, 2, 3, 7, 99)])
+
+        self.assertEqual(indexed, scanned)
+        self.assertNotIn("p-4", [view["image"] for view in indexed[1][3]["views"]])  # an older analysis version
+        self.assertNotIn("orphan", [view["image"] for view in indexed[1][3]["views"]])  # not in the manifest
+
+    def test_the_analysis_index_follows_changed_and_removed_analyses(self):
+        from city_analyser.footprint_issues import building_views
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_analysis(root, "city", "a", 0.0, [])
+            self.write_analysis(root, "city", "b", 0.0001, [])
+            self.write_views(root, "a", [("way/9", 100)])
+            self.write_views(root, "b", [("way/9", 900)])
+            self.assertEqual([view["image"] for view in building_views(root, "city", "way/9")["views"]], ["b", "a"])
+
+            self.write_views(root, "a", [("way/9", 100), ("way/9", 5000)][1:])  # rewritten in place, larger
+            (root / "city" / "analysis" / "b.json").unlink()
+
+            views = building_views(root, "city", "way/9")["views"]
+            self.assertEqual([(view["image"], view["pixels"]) for view in views], [("a", 5000)])
+            self.assertTrue((root / "city" / "analysis-index.sqlite").is_file())
+
     def test_analysis_status_separates_current_stale_and_missing(self):
         from city_analyser.footprint_issues import analysis_status
 
@@ -369,7 +430,7 @@ class CorrectionApiTests(unittest.TestCase):
 
         from city_analyser import local_viewer
 
-        feature = building_analysis._feature_from_osm(osm_way())
+        feature = osm_footprints._feature_from_osm(osm_way())
         moved = polygon(-0.00008, 0.0001, 0.00012, 0.0003)
         with tempfile.TemporaryDirectory() as directory, \
                 patch.dict(os.environ, {"BUILDING_ANALYSIS_FOOTPRINT_CORRECTIONS_DIR": str(Path(directory) / "corrections"), "BUILDING_ANALYSIS_BACKEND": "local"}), \
@@ -414,7 +475,10 @@ if __name__ == "__main__":
 class PartIdentityTests(unittest.TestCase):
     def test_parts_have_report_paths_and_routes(self):
         from city_analyser.building_inspection.reporting import report_paths
-        from city_analyser.local_viewer import BUILDING_REPORT_ROUTE, BUILDING_VIEWS_ROUTE
+        from city_analyser.local_viewer import (
+            BUILDING_REPORT_ROUTE,
+            BUILDING_VIEWS_ROUTE,
+        )
 
         json_path, _ = report_paths(Path("dataset"), "way/12/part-3")
 
@@ -425,7 +489,10 @@ class PartIdentityTests(unittest.TestCase):
             report_paths(Path("dataset"), "way/12/part-0")
 
     def test_part_report_links_keep_the_part_segment(self):
-        from city_analyser.building_inspection.reporting import _report_links, _screenshot_url
+        from city_analyser.building_inspection.reporting import (
+            _report_links,
+            _screenshot_url,
+        )
 
         self.assertEqual(_report_links("d", "way/12/part-3")["html"], "/api/datasets/d/building-reports/way/12/part-3/html")
         self.assertEqual(_screenshot_url("d", "way/12/part-3", "a.jpg"), "/data/d/reports/buildings/way/12/part-3/a.jpg")

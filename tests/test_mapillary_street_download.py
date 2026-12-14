@@ -1,6 +1,6 @@
-import json
 import hashlib
 import io
+import json
 import math
 import tempfile
 import unittest
@@ -11,13 +11,13 @@ from urllib.error import HTTPError
 
 from PIL import Image
 
+from city_analyser.geo import distance_meters
 from city_analyser.mapillary_street_download import (
     available_image_url,
     bbox_from_center,
     camera_up,
     download_image,
     fetch_images,
-    haversine_m,
     image_record,
     normalize_compass_heading,
     point_from_image,
@@ -67,7 +67,7 @@ class MapillaryStreetDownloadTests(unittest.TestCase):
         self.assertGreater(max_lon, -84.0907)
 
     def test_haversine_at_equator(self):
-        self.assertAlmostEqual(haversine_m(0, 0, 0, 0.001), 111.2, delta=1)
+        self.assertAlmostEqual(distance_meters((0, 0), (0.001, 0)), 111.2, delta=1)
 
     def test_selection_filters_non_panos_and_near_duplicates(self):
         images = [
@@ -182,7 +182,10 @@ class CameraTiltTests(unittest.TestCase):
 
 class CityScaleDownloadTests(unittest.TestCase):
     def test_tiles_cover_the_box_with_small_areas(self):
-        from city_analyser.mapillary_street_download import MAX_TILE_AREA_DEG2, tile_bbox
+        from city_analyser.mapillary_street_download import (
+            MAX_TILE_AREA_DEG2,
+            tile_bbox,
+        )
 
         box = (-0.45, 39.40, -0.30, 39.55)
         tiles = tile_bbox(box)
@@ -196,7 +199,10 @@ class CityScaleDownloadTests(unittest.TestCase):
     def test_grid_selection_matches_the_all_pairs_rule_and_deduplicates_across_tiles(self):
         import random
 
-        from city_analyser.mapillary_street_download import PanoramaSelector, select_panoramas
+        from city_analyser.mapillary_street_download import (
+            PanoramaSelector,
+            select_panoramas,
+        )
 
         rng = random.Random(7)
         images = [
@@ -208,7 +214,7 @@ class CityScaleDownloadTests(unittest.TestCase):
         expected, kept = [], []
         for image in sorted(images, key=lambda item: (item["captured_at"], item["id"])):
             lon, lat = image["computed_geometry"]["coordinates"]
-            if all(haversine_m(lat, lon, o[1], o[0]) >= 12 for o in kept):
+            if all(distance_meters((lon, lat), o) >= 12 for o in kept):
                 kept.append((lon, lat))
                 expected.append(image["id"])
         self.assertEqual(everything, expected)

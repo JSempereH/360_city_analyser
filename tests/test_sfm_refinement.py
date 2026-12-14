@@ -3,13 +3,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from city_analyser.sfm_refinement import (
     _can_report_metric_depth,
     _cube_face_uv,
     _ecef_to_wgs84,
-    _require_pycolmap,
     _sparse_depth_samples,
     _write_match_pairs,
     load_sfm_refinement,
@@ -31,11 +29,6 @@ class SfmRefinementTests(unittest.TestCase):
 
         self.assertAlmostEqual(longitude, 0.0, places=6)
         self.assertAlmostEqual(latitude, 0.0, places=6)
-
-    def test_pycolmap_error_explains_uv_sync_when_unavailable(self):
-        with patch("city_analyser.sfm_refinement.importlib.import_module", side_effect=ImportError):
-            with self.assertRaisesRegex(RuntimeError, "uv sync"):
-                _require_pycolmap()
 
     def test_match_pairs_only_connect_physical_cube_overlaps(self):
         images = [
@@ -92,7 +85,6 @@ class SfmRefinementTests(unittest.TestCase):
         self.assertEqual(right, (0.75, 0.5))
 
     def test_sparse_depth_samples_include_quality_and_filter_very_weak_points(self):
-        import numpy as np
 
         observations = [SimpleNamespace(image_id=10, point2D_idx=0), SimpleNamespace(image_id=11, point2D_idx=0)]
 
@@ -117,15 +109,13 @@ class SfmRefinementTests(unittest.TestCase):
             image=lambda image_id: image if image_id == 10 else second_image,
         )
 
-        with patch("city_analyser.sfm_refinement._require_sfm_dependencies", return_value=(np, None)):
-            samples = _sparse_depth_samples(model, {image.name: "1", second_image.name: "2"}, "1", {"1", "2"})
+        samples = _sparse_depth_samples(model, {image.name: "1", second_image.name: "2"}, "1", {"1", "2"})
 
         self.assertEqual(
             samples,
             [{"u": 0.5, "v": 0.5, "distance_m": 5.0, "track_length": 3, "reprojection_error_px": 1.235}],
         )
-        with patch("city_analyser.sfm_refinement._require_sfm_dependencies", return_value=(np, None)):
-            same_panorama = _sparse_depth_samples(model, {image.name: "1", second_image.name: "1"}, "1", {"1"})
+        same_panorama = _sparse_depth_samples(model, {image.name: "1", second_image.name: "1"}, "1", {"1"})
         self.assertEqual(same_panorama, [])
 
     def test_metric_depth_requires_current_and_three_accepted_poses(self):

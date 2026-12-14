@@ -10,15 +10,19 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .building_analysis import _load_analysis_panorama, _load_segmentation_model, _require_ml_dependencies, _segment_buildings
 from .download_models import MODEL_ALIASES
-
+from .semantic_segmentation import (
+    load_analysis_panorama,
+    load_segmentation_model,
+    require_torch,
+    segment_buildings,
+)
 
 DEFAULT_MODELS = ("b0", "b2", "b5")
 
 
 def benchmark_model(image_path: Path, model_root: Path, model_id: str) -> dict[str, Any]:
-    _, torch, _, _ = _require_ml_dependencies()
+    torch = require_torch()
     milestones: dict[str, float] = {}
     started = time.perf_counter()
 
@@ -33,7 +37,7 @@ def benchmark_model(image_path: Path, model_root: Path, model_id: str) -> dict[s
     previous_model = os.environ.get("BUILDING_ANALYSIS_MODEL")
     os.environ["BUILDING_ANALYSIS_MODEL"] = model_id
     try:
-        _, _, _, device, resolved_model, resolved_revision = _segment_buildings(_load_analysis_panorama(image_path), model_root, progress)
+        _, _, _, device, resolved_model, resolved_revision = segment_buildings(load_analysis_panorama(image_path), model_root, progress)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         finished = time.perf_counter()
@@ -55,7 +59,7 @@ def benchmark_model(image_path: Path, model_root: Path, model_id: str) -> dict[s
             torch.cuda.empty_cache()
         return {"model": model_id, "status": "failed", "error": str(error)}
     finally:
-        _load_segmentation_model.cache_clear()
+        load_segmentation_model.cache_clear()
         if previous_model is None:
             os.environ.pop("BUILDING_ANALYSIS_MODEL", None)
         else:

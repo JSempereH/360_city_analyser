@@ -14,13 +14,20 @@ import contextlib
 import importlib
 import math
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from .panorama_geometry import panorama_to_tile_grid, perspective_tiles_torch, tile_visibility
+import numpy as np
+from PIL import Image
 
+from .panorama_geometry import (
+    panorama_to_tile_grid,
+    perspective_tiles_torch,
+    tile_visibility,
+)
 
 DETECTOR_ID = "IDEA-Research/grounding-dino-tiny"
 SEGMENTER_ID = "facebook/sam2.1-hiera-small"
@@ -109,13 +116,6 @@ ULTRALYTICS_PREFIX = "ultralytics:"
 DETECTOR_MASKS = "detector"
 
 
-def _transformers() -> Any:
-    try:
-        return importlib.import_module("transformers")
-    except ImportError as error:
-        raise RuntimeError("Building instances require PyTorch and Transformers. Run uv sync, then retry.") from error
-
-
 @lru_cache(maxsize=2)
 def _load_detector(detector_id: str, model_root: str, device: str) -> tuple[Any, Any]:
     torch = importlib.import_module("torch")
@@ -124,8 +124,8 @@ def _load_detector(detector_id: str, model_root: str, device: str) -> tuple[Any,
             ultralytics = importlib.import_module("ultralytics")
         except ImportError as error:
             raise RuntimeError(
-                f"{detector_id} needs the optional 'ultralytics' package (AGPL-3.0); "
-                "install it separately, e.g. uv run --with ultralytics ...",
+                f"{detector_id} needs the optional yolo extra (Ultralytics, AGPL-3.0): "
+                "run uv sync with --extra yolo next to the PyTorch extra, then retry.",
             ) from error
         name = detector_id.removeprefix(ULTRALYTICS_PREFIX)
         directory = Path(model_root) / "ultralytics"
@@ -139,7 +139,7 @@ def _load_detector(detector_id: str, model_root: str, device: str) -> tuple[Any,
                 model = ultralytics.YOLOWorld(name)
                 model.set_classes([ULTRALYTICS_PROMPT])
         return None, model
-    transformers = _transformers()
+    transformers = importlib.import_module("transformers")
     processor = transformers.AutoProcessor.from_pretrained(detector_id, cache_dir=Path(model_root))
     model = transformers.AutoModelForZeroShotObjectDetection.from_pretrained(detector_id, cache_dir=Path(model_root))
     return processor, model.to(torch.device(device)).eval()
@@ -148,13 +148,13 @@ def _load_detector(detector_id: str, model_root: str, device: str) -> tuple[Any,
 @lru_cache(maxsize=2)
 def _load_segmenter(segmenter_id: str, model_root: str, device: str) -> tuple[Any, Any]:
     torch = importlib.import_module("torch")
-    transformers = _transformers()
+    transformers = importlib.import_module("transformers")
     processor = transformers.Sam2Processor.from_pretrained(segmenter_id, cache_dir=Path(model_root))
     model = transformers.Sam2Model.from_pretrained(segmenter_id, cache_dir=Path(model_root)).to(torch.device(device)).eval()
     return processor, model
 
 
-def _load_models(detector_id: str, segmenter_id: str, model_root: str, device: str) -> tuple[Any, Any, Any, Any]:
+def load_instance_models(detector_id: str, segmenter_id: str, model_root: str, device: str) -> tuple[Any, Any, Any, Any]:
     segmenter = (None, None) if segmenter_id == DETECTOR_MASKS else _load_segmenter(segmenter_id, model_root, device)
     return (*_load_detector(detector_id, model_root, device), *segmenter)
 
@@ -165,7 +165,7 @@ def _ultralytics_device(device: Any) -> str:
     return device.type
 
 
-def _detect_ultralytics(model: Any, tiles: list[Any], settings: "InstanceSettings", device: Any) -> list[dict[str, Any]]:
+def _detect_ultralytics(model: Any, tiles: list[Any], settings: InstanceSettings, device: Any) -> list[dict[str, Any]]:
     detections = []
     for tile in tiles:
         result = model.predict(
@@ -239,7 +239,6 @@ def instance_coverage(settings: InstanceSettings, width: int, height: int) -> An
 
 @lru_cache(maxsize=8)
 def _coverage(views: int, field_of_view_degrees: float, width: int, height: int) -> Any:
-    np = importlib.import_module("numpy")
     covered = np.zeros((height, width), dtype=bool)
     for index in range(views):
         covered |= tile_visibility(
@@ -250,7 +249,7 @@ def _coverage(views: int, field_of_view_degrees: float, width: int, height: int)
 
 
 def _detect_grounding(
-    detector_processor: Any, detector: Any, tiles: list[Any], settings: "InstanceSettings", device: Any, aspect: float, autocast: Any,
+    detector_processor: Any, detector: Any, tiles: list[Any], settings: InstanceSettings, device: Any, aspect: float, autocast: Any,
 ) -> list[dict[str, Any]]:
     torch = importlib.import_module("torch")
     detections: list[dict[str, Any]] = []
@@ -354,16 +353,14 @@ def segment_instances(
     panorama: Any, model_root: Path, device: Any, settings: InstanceSettings, progress: Callable[[str], None],
 ) -> tuple[Any, list[dict[str, Any]]]:
     """Return an (H, W) uint16 instance map (0 = none) and per-instance details."""
-    np = importlib.import_module("numpy")
     torch = importlib.import_module("torch")
     height, width = panorama.shape[:2]
-    detector_processor, detector, segmenter_processor, segmenter = _load_models(
+    detector_processor, detector, segmenter_processor, segmenter = load_instance_models(
         settings.detector, settings.segmenter, str(model_root.resolve()), str(device),
     )
     yaws = _view_yaws(settings)
     pitch = math.radians(INSTANCE_PITCH_DEGREES)
     aspect = INSTANCE_TILE_HEIGHT / INSTANCE_TILE_SIZE
-    Image = importlib.import_module("PIL.Image")
     source = torch.from_numpy(panorama).to(device).permute(2, 0, 1)[None].float()
     sampled_tiles = perspective_tiles_torch(
         torch, source, [(yaw, pitch) for yaw in yaws], INSTANCE_TILE_SIZE, settings.field_of_view_degrees, INSTANCE_TILE_HEIGHT,

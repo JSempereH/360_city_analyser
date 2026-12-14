@@ -23,8 +23,16 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 from .building_analysis import panorama_analysis_files
+from .facade_geometry import build_scene, points_in_polygon
+from .osm_footprints import DEFAULT_BUILDING_HEIGHT_M, nearby_buildings
+from .wall_rendering import camera_up_vector, render_facade_owners
+
+# Ranking score below which a view shows too little of the facade to judge storeys or structure.
+SLIVER_SCORE = 0.03
+
 
 QUALITY_VERSION = 1
 QUALITY_FILE = "mask-quality.json"
@@ -68,24 +76,38 @@ def view_signals(
     camera_inside: bool = False,
 ) -> dict[str, Any]:
     """The signals of one building's mask (``ids == ordinal``) against its projection (``owners == ordinal``, ``depth`` in meters)."""
+    projected = owners == ordinal
+    expected = projected & ~hidden if hidden is not None else projected
+    return _signals(ids == ordinal, projected, expected, depth, (0, 0), ids.shape, height_m, camera_inside)
+
+
+def _signals(
+    mask: np.ndarray, projected: np.ndarray, expected: np.ndarray, depth: np.ndarray, origin: tuple[int, int],
+    shape: tuple[int, int], height_m: float, camera_inside: bool,
+) -> dict[str, Any]:
+    """``view_signals`` on a window of the panorama starting at ``origin`` (row, column) that holds every mask and
+    projected pixel of the building; ``depth`` is cut to the same window and ``shape`` is the whole panorama's."""
     from scipy import ndimage
 
-    height, width = ids.shape
-    mask = ids == ordinal
-    projected = owners == ordinal
+    height, width = shape
+    row_origin, column_origin = origin
     pixels = int(mask.sum())
     signals: dict[str, Any] = {"pixels": pixels, "pixel_share": round(pixels / (height * width), 5), "camera_inside": camera_inside}
     if not pixels:
         return signals
     rows, columns = np.nonzero(mask)
+    rows, columns = rows + row_origin, columns + column_origin
     mask_columns = np.unique(columns)
-    projected_columns = projected.any(axis=0)
+    projected_columns = np.zeros(width, dtype=bool)
+    projected_columns[column_origin:column_origin + projected.shape[1]] = projected.any(axis=0)
     signals["width_degrees"] = round(len(mask_columns) * 360 / width, 2)
     signals["outside_share"] = round(float((~projected_columns[columns]).mean()), 3)
     # Gaps narrower than SPLIT_GAP_DEGREES never split; wider ones split unless the walls project across them.
     signals["runs"] = _runs_with_minimum_gap(mask_columns, width, projected_columns, max(1, round(width * SPLIT_GAP_DEGREES / 360)))
     # Expected roof per column: the nearest projected wall of this building at its height plus a margin.
-    near = np.where(projected, depth, np.inf).min(axis=0)
+    window_near = np.where(projected, depth, np.inf).min(axis=0)
+    near = np.full(width, np.inf, dtype=window_near.dtype)
+    near[column_origin:column_origin + projected.shape[1]] = window_near
     roof_m = height_m * ROOF_MARGIN + ROOF_MARGIN_M - CAMERA_HEIGHT_M
     roof_row = np.full(width, -1, dtype=np.int64)
     known = np.isfinite(near)
@@ -103,7 +125,6 @@ def view_signals(
     signals["fill"] = round(pixels / max(span, 1), 3)
     elevation = 90.0 - (rows + 0.5) / height * 180.0
     signals["overhead_share"] = round(float((elevation > OVERHEAD_ELEVATION_DEGREES).mean()), 3)
-    expected = projected & ~hidden if hidden is not None else projected
     expected_pixels = int(expected.sum())
     signals["projected_share"] = round(expected_pixels / (height * width), 5)
     signals["coverage"] = round(int((mask & expected).sum()) / expected_pixels, 3) if expected_pixels else None
@@ -148,8 +169,6 @@ def assess(signals: dict[str, Any]) -> dict[str, Any]:
 
 def building_height_m(record: dict[str, Any]) -> float:
     """The height a building's walls were drawn with: its known height, or the drawing default when OSM has none."""
-    from .building_analysis import DEFAULT_BUILDING_HEIGHT_M
-
     height_m = float(record.get("height_m") or DEFAULT_BUILDING_HEIGHT_M)
     return float(record.get("render_height_m") or height_m) if record.get("height_source") == "default" else height_m
 
@@ -160,11 +179,26 @@ def score_views(
 ) -> dict[str, dict[str, Any]]:
     """``{ordinal: {"version", "ok", "reasons", "signals"}}`` for every building the analysis named, ``owners`` drawn
     with the same ordinals as ``ids``."""
+    from scipy import ndimage
+
+    # Each building is scored inside the box that holds its mask and its projection: outside it both are empty.
+    largest = max((int(ordinal) for ordinal in building_ids), default=0)
+    mask_boxes = ndimage.find_objects(ids, largest) if largest else []
+    projected_boxes = ndimage.find_objects(owners, largest) if largest else []
     results = {}
     for ordinal, record in building_ids.items():
         number = int(ordinal)
-        hidden = hidden_ids == number if hidden_ids is not None else None
-        signals = view_signals(ids, number, owners, depth, height_m=building_height_m(record), hidden=hidden, camera_inside=camera_inside)
+        top = bottom = left = right = 0  # no mask: only the pixel counts are reported
+        if mask_boxes[number - 1] is not None:
+            boxes = [box for box in (mask_boxes[number - 1], projected_boxes[number - 1]) if box is not None]
+            top, bottom = min(box[0].start for box in boxes), max(box[0].stop for box in boxes)
+            left, right = min(box[1].start for box in boxes), max(box[1].stop for box in boxes)
+        window = (slice(top, bottom), slice(left, right))
+        projected = owners[window] == number
+        expected = projected & ~(hidden_ids[window] == number) if hidden_ids is not None else projected
+        signals = _signals(
+            ids[window] == number, projected, expected, depth[window], (top, left), ids.shape, building_height_m(record), camera_inside,
+        )
         results[ordinal] = {"version": QUALITY_VERSION, **assess(signals), "signals": signals}
     return results
 
@@ -179,11 +213,9 @@ def stored_quality(analysis: dict[str, Any]) -> dict[str, dict[str, Any]] | None
 
 
 def camera_inside_footprint(features: list[dict[str, Any]], latitude: float, longitude: float) -> bool:
-    from .facade_geometry import _points_in_polygon, build_scene
-
     scene = build_scene(features, latitude, longitude)
     origin = np.zeros((1, 2))
-    return any(bool(_points_in_polygon(origin, polygon)[0]) for polygon in scene.polygons)
+    return any(bool(points_in_polygon(origin, polygon)[0]) for polygon in scene.polygons)
 
 
 def panorama_quality(dataset_dir: Path, image_id: str) -> dict[str, dict[str, Any]]:
@@ -192,9 +224,7 @@ def panorama_quality(dataset_dir: Path, image_id: str) -> dict[str, dict[str, An
     The interior test uses the refined pose: the recorded GPS of a narrow street often falls inside a
     footprint, while the analysis repairs it to open space unless the camera really is enclosed.
     """
-    from PIL import Image
 
-    from .building_analysis import _render_facade_owners, camera_up_vector, nearby_buildings
 
     analysis = json.loads((dataset_dir / "analysis" / f"{image_id}.json").read_text(encoding="utf-8"))
     stored = stored_quality(analysis)
@@ -211,7 +241,7 @@ def panorama_quality(dataset_dir: Path, image_id: str) -> dict[str, dict[str, An
     latitude, longitude, heading = float(pose["latitude"]), float(pose["longitude"]), float(pose["heading_degrees"])
     # The same footprints and tilt the analysis projected (analyses before version 30 recorded no tilt).
     features = nearby_buildings(latitude, longitude)
-    owners, depth, candidates, _ = _render_facade_owners(
+    owners, depth, candidates, _ = render_facade_owners(
         features, latitude, longitude, heading, ids.shape[1], ids.shape[0], camera_up_vector(analysis.get("camera_up")),
     )
     ordinals = {str(feature["properties"]["osm_id"]): index for index, feature in enumerate(candidates, start=1)}
@@ -253,8 +283,6 @@ def labels_from_curation(source_dir: Path, demo_dir: Path) -> list[dict[str, Any
     """Benchmark labels from a demo made of ``source_dir``: every view its curation edited is bad, with the failure the edit fixed;
     of the views the demo then showed (its crops), one a reviewer answered is good and one left as a sliver is bad.
     Views the demo never showed were not reviewed."""
-    from .demo import SLIVER_SCORE
-
     curation = json.loads((demo_dir / "curation.json").read_text(encoding="utf-8"))
     edits: dict[tuple[str, str], set[str]] = {}
     for edit in curation.get("masks", []):

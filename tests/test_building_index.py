@@ -6,7 +6,13 @@ from unittest.mock import patch
 
 from city_analyser import batch_analysis
 from city_analyser.analysis_cache import atomic_write_json
-from city_analyser.building_index import build_building_index, index_path, load_building_index, panorama_visibility, select_panoramas
+from city_analyser.building_index import (
+    build_building_index,
+    index_path,
+    load_building_index,
+    panorama_visibility,
+    select_panoramas,
+)
 
 LATITUDE, LONGITUDE = 52.3, 4.9
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from urllib.parse import urlencode
 
 from ..image_quality import rank_weight
+from ..mask_quality import REASONS
 from .models import RANKING_FORMULA_VERSION, RankedView, ViewEvidence
 
 __all__ = ["RANKING_FORMULA_VERSION", "build_viewer_url", "rank_views", "view_evidence_score", "view_score"]
@@ -58,8 +59,6 @@ def rank_views(evidence: tuple[ViewEvidence, ...], dataset_id: str, building_id:
         if flags:
             reasons.append(f"Image quality flags ({', '.join(flags)}) halve its score; the view stays listed.")
         if item.mask_flagged:
-            from ..mask_quality import REASONS
-
             why = "; ".join(REASONS.get(reason, reason) for reason in item.mask_quality.get("reasons", []))
             reasons.append(f"The mask is flagged ({why}): the view stays listed but is not given to the model.")
         if item.sfm_depth_samples:

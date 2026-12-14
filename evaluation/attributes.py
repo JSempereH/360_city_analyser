@@ -13,13 +13,18 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
-
-
+from typing import Any
 
 # The scores live in the package so experiments can use them; re-exported for this script and its tests.
-from city_analyser.experiments.metrics import categorical_scores, evaluate, numeric_scores, risk_coverage  # noqa: E402,F401
+from city_analyser.datasets import dataset_manifest
+from city_analyser.experiments.metrics import (  # noqa: E402,F401
+    categorical_scores,
+    evaluate,
+    numeric_scores,
+    risk_coverage,
+)
 
 
 def load_predictions(dataset_dir: Path, provider: str) -> dict[str, dict[str, Any]]:
@@ -33,7 +38,6 @@ def load_predictions(dataset_dir: Path, provider: str) -> dict[str, dict[str, An
 def truth_from_osm_tags(dataset_dir: Path, building_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
     from city_analyser.attributes.cli import osm_tags
     from city_analyser.attributes.prior import osm_prior
-    from city_analyser.local_viewer import dataset_manifest
 
     manifest = dataset_manifest(dataset_dir.parent, dataset_dir.name)
     truth = {}

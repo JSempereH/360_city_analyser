@@ -10,6 +10,19 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+# Read once at import, while the process is still single-threaded: os.umask can only be read by setting it.
+_UMASK = os.umask(0)
+os.umask(_UMASK)
+
+
+def publish_mode(descriptor: int) -> None:
+    """Give a ``tempfile.mkstemp`` file the mode a plain ``open`` would (0666 less the umask) instead of 0600.
+
+    Published artifacts are read by other users and processes (a web server, a container, a shared group folder).
+    """
+    os.fchmod(descriptor, 0o666 & ~_UMASK)
+
+
 
 def canonical_json_sha256(payload: Any) -> str:
     content = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
@@ -42,6 +55,7 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
+        publish_mode(descriptor)
         with os.fdopen(descriptor, "wb") as output:
             output.write(content)
             output.flush()

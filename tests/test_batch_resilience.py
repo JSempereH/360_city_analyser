@@ -9,7 +9,14 @@ from unittest.mock import patch
 from city_analyser import batch_analysis
 from city_analyser.analysis_backend import AnalysisBackend
 from city_analyser.run_ledger import RunLedger, ledger_path, settings_fingerprint
-from city_analyser.run_progress import ProgressTracker, format_duration, image_statuses, load_progress, progress_html, render_map
+from city_analyser.run_progress import (
+    ProgressTracker,
+    format_duration,
+    image_statuses,
+    load_progress,
+    progress_html,
+    render_map,
+)
 
 LOCAL = AnalysisBackend("local")
 
@@ -321,6 +328,7 @@ class PageTests(unittest.TestCase):
 
     def test_map_png_has_the_requested_size_and_handles_no_positions(self):
         from io import BytesIO
+
         from PIL import Image
 
         images = [{"id": "1", "computed_geometry": {"coordinates": [4.9, 52.3]}}, {"id": "2", "computed_geometry": {"coordinates": [4.91, 52.31]}}]

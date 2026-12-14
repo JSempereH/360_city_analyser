@@ -5,18 +5,17 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from ..panorama_geometry import perspective_tile
+import numpy as np
+from PIL import Image
 
+from ..panorama_geometry import perspective_rays, sample_rays
 from .models import RankedView
-
 
 SCREENSHOT_SIZE = 960
 MAX_REPORT_SCREENSHOTS = 4
 
 
 def render_screenshots(dataset_dir: Path, view: RankedView, clean_destination: Path, annotated_destination: Path) -> None:
-    np = __import__("numpy")
-    Image = __import__("PIL.Image", fromlist=["Image"])
     image_path = (dataset_dir / view.evidence.local_file).resolve()
     if not image_path.is_file() or not image_path.is_relative_to(dataset_dir.resolve()):
         raise ValueError("Panorama image is unavailable.")
@@ -29,9 +28,10 @@ def render_screenshots(dataset_dir: Path, view: RankedView, clean_destination: P
         inferred_mask = np.asarray(source)
     yaw = math.radians(view.evidence.yaw_deg)
     pitch = math.radians(view.evidence.pitch_deg)
-    tile, _, _ = perspective_tile(panorama, yaw, pitch, SCREENSHOT_SIZE, view.evidence.fov_deg)
-    observed, _, _ = perspective_tile(observed_mask, yaw, pitch, SCREENSHOT_SIZE, view.evidence.fov_deg)
-    inferred, _, _ = perspective_tile(inferred_mask, yaw, pitch, SCREENSHOT_SIZE, view.evidence.fov_deg)
+    rays = perspective_rays(yaw, pitch, SCREENSHOT_SIZE, view.evidence.fov_deg)
+    tile, _, _ = sample_rays(panorama, rays)
+    observed, _, _ = sample_rays(observed_mask, rays)
+    inferred, _, _ = sample_rays(inferred_mask, rays)
     annotated = tile.astype(np.float32)
     observed = observed == view.evidence.mask_ordinal
     inferred = inferred == view.evidence.mask_ordinal

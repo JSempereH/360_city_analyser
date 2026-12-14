@@ -15,12 +15,18 @@ import argparse
 import json
 import math
 import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+
+import numpy as np
 
 from .analysis_cache import atomic_write_json, canonical_json_sha256
-from .building_analysis import GPS_REPAIR_CLEARANCE_M, GPS_REPAIR_MAXIMUM_SHIFT_M, _is_overhead, nearby_buildings, panorama_inputs
+from .building_analysis import panorama_inputs
+from .datasets import dataset_manifest
 from .facade_geometry import build_scene, free_space_offset, visible_facades
+from .osm_footprints import nearby_buildings
+from .pose_search import GPS_REPAIR_CLEARANCE_M, GPS_REPAIR_MAXIMUM_SHIFT_M, is_overhead
 
 INDEX_VERSION = 2
 INDEX_FILENAME = "building-index.json"
@@ -49,7 +55,7 @@ def panorama_visibility(features: list[dict[str, Any]], latitude: float, longitu
     scene = build_scene(features, latitude, longitude)
     # Same repair as pose refinement: a GPS fix recorded inside a footprint sees
     # no wall at all until it is moved back to the street.
-    blocking = __import__("numpy").array([not _is_overhead(feature.get("properties", {})) for feature in features], dtype=bool)
+    blocking = np.array([not is_overhead(feature.get("properties", {})) for feature in features], dtype=bool)
     repair = free_space_offset(scene, blocking, GPS_REPAIR_CLEARANCE_M, GPS_REPAIR_MAXIMUM_SHIFT_M)
     if repair is not None:
         scene = scene.translated(*repair)
@@ -161,7 +167,6 @@ def main() -> None:
     parser.add_argument("--data-root", type=Path, default=Path("data"))
     parser.add_argument("--select", action="store_true", help="also print how many panoramas the default selection keeps")
     args = parser.parse_args()
-    from .local_viewer import dataset_manifest
 
     try:
         images = [image for image in dataset_manifest(args.data_root, args.dataset)["images"] if isinstance(image, dict) and image.get("local_file")]

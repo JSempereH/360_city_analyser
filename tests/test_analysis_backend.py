@@ -5,8 +5,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from city_analyser.analysis_backend import AnalysisBackend, analysis_backend_from_environment, perceive, run_analysis
-from city_analyser.building_analysis import Perception, perception_configuration, perception_to_arrays
+import numpy as np
+
+from city_analyser.analysis_backend import (
+    AnalysisBackend,
+    analysis_backend_from_environment,
+    perceive,
+    run_analysis,
+)
+from city_analyser.building_analysis import (
+    Perception,
+    perception_configuration,
+    perception_to_arrays,
+)
 
 
 class _Response:
@@ -51,7 +62,6 @@ class AnalysisBackendTests(unittest.TestCase):
             analysis_backend_from_environment({"BUILDING_ANALYSIS_BACKEND": "remote", "BUILDING_ANALYSIS_REMOTE_URL": "https://gpu.example.test"})
 
     def test_remote_perception_is_cached_and_associated_locally(self):
-        np = __import__("numpy")
         perception = Perception(
             np.full((4, 8), 200, dtype=np.uint8), np.zeros((4, 8), dtype=np.uint8), "model", "rev", "cuda",
             np.zeros((4, 8), dtype=np.uint16), [{"instance": 1}],
@@ -79,7 +89,6 @@ class AnalysisBackendTests(unittest.TestCase):
                 self.assertTrue((result.building_confidence == 200).all())
 
     def test_remote_run_associates_with_local_footprints(self):
-        np = __import__("numpy")
         perception = Perception(np.zeros((4, 8), dtype=np.uint8), np.zeros((4, 8), dtype=np.uint8), "m", None, "cpu", None, [])
         backend = AnalysisBackend("remote", "https://gpu.example.test/api/v2/perception")
         image = {"id": "123", "local_file": "images/pano.jpg", "computed_compass_angle_deg": 10, "computed_geometry": {"type": "Point", "coordinates": [4.9, 52.3]}}

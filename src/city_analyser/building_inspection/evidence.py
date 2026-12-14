@@ -8,9 +8,11 @@ import math
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from PIL import Image
+
 from ..analysis_cache import file_sha256
 from ..building_analysis import load_analysis
-
 from .models import EvidenceCollection, InputIssue, ViewEvidence
 
 
@@ -41,8 +43,6 @@ def _coordinates(image: dict[str, Any]) -> tuple[float, float] | None:
 
 
 def _mask_frame(path: Path, ordinal: int, expected_width: int, expected_height: int) -> tuple[float, float, float, int]:
-    np = __import__("numpy")
-    Image = __import__("PIL.Image", fromlist=["Image"])
     with Image.open(path) as source:
         values = np.asarray(source)
     if values.shape != (expected_height, expected_width):

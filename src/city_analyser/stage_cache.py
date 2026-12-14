@@ -17,6 +17,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .analysis_cache import atomic_write_bytes, canonical_json_sha256
 
 STAGE_CACHE_DIRECTORY = ".stage-cache"
@@ -45,7 +47,6 @@ def load_stage(data_root: Path, stage: str, key: str) -> dict[str, Any] | None:
     """Stored arrays for ``key``, or ``None`` on a miss or an unreadable entry."""
     if not stage_cache_enabled():
         return None
-    np = __import__("numpy")
     path = stage_path(data_root, stage, key)
     try:
         # np.load leaves the file open when the archive is corrupt.
@@ -59,7 +60,6 @@ def load_stage(data_root: Path, stage: str, key: str) -> dict[str, Any] | None:
 def save_stage(data_root: Path, stage: str, key: str, **arrays: Any) -> None:
     if not stage_cache_enabled():
         return
-    np = __import__("numpy")
     buffer = io.BytesIO()
     np.savez_compressed(buffer, **arrays)
     atomic_write_bytes(stage_path(data_root, stage, key), buffer.getvalue())

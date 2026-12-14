@@ -17,8 +17,19 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
 
-from .analysis_backend import MAX_REMOTE_IMAGE_BYTES, PROTOCOL_VERSION, REMOTE_PERCEPTION_PATH
-from .building_analysis import perceive_panorama, perception_configuration, perception_to_arrays, preload_models
+import numpy as np
+
+from .analysis_backend import (
+    MAX_REMOTE_IMAGE_BYTES,
+    PROTOCOL_VERSION,
+    REMOTE_PERCEPTION_PATH,
+)
+from .building_analysis import (
+    perceive_panorama,
+    perception_configuration,
+    perception_to_arrays,
+    preload_models,
+)
 
 
 class AnalysisWorker(ThreadingHTTPServer):
@@ -74,7 +85,7 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             # The stage cache (BUILDING_ANALYSIS_STAGE_CACHE_DIR) is keyed by the panorama bytes, so it survives the temporary directory.
             perception = perceive_panorama(Path(directory), server.model_root, image_path, lambda _: None)
         buffer = io.BytesIO()
-        __import__("numpy").savez_compressed(buffer, **perception_to_arrays(perception))
+        np.savez_compressed(buffer, **perception_to_arrays(perception))
         return buffer.getvalue()
 
     def read_image_body(self) -> bytes:

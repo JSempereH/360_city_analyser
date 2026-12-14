@@ -4,10 +4,13 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
-Image = __import__("PIL.Image", fromlist=["Image"])
-
-from city_analyser.building_inspection.crops import analyzed_building_ids, crops_directory, export_building_crops
+from city_analyser.building_inspection.crops import (
+    analyzed_building_ids,
+    crops_directory,
+    export_building_crops,
+)
 from tests.test_building_inspection import BuildingFixture
 
 

@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import importlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
 
 import numpy as np
-
+import shapely
+import shapely.ops
 
 # Tolerances inherited from the scalar implementation; they are part of the
 # analysis contract because they decide which walls are considered visible.
@@ -32,6 +33,8 @@ MINIMUM_RENDER_EDGE_M = 0.1
 OCCLUSION_CHUNK_ELEMENTS = 4_000_000
 # Open space must reach this far to count as street rather than a courtyard.
 STREET_CONNECTIVITY_RADIUS_M = 40.0
+# Most (point, footprint edge) pairs one block of the vectorized point-in-polygon test holds (about 50 MB of temporaries).
+POINT_IN_POLYGON_PAIRS = 1_000_000
 
 
 def geometry_polygons(feature: dict[str, Any]) -> list[list[list[list[float]]]]:
@@ -81,10 +84,7 @@ def geometry_polygons(feature: dict[str, Any]) -> list[list[list[list[float]]]]:
 
 @lru_cache(maxsize=128)
 def local_transformer(camera_latitude: float, camera_longitude: float) -> Any:
-    try:
-        pyproj = importlib.import_module("pyproj")
-    except ImportError as error:
-        raise RuntimeError("Geographic projection requires pyproj. Run uv sync, then retry.") from error
+    pyproj = importlib.import_module("pyproj")
     local = pyproj.CRS.from_proj4(
         f"+proj=aeqd +lat_0={camera_latitude:.10f} +lon_0={camera_longitude:.10f} +datum=WGS84 +units=m +no_defs"
     )
@@ -111,6 +111,8 @@ class FootprintScene:
     ends: np.ndarray
     edge_feature: np.ndarray
     edge_polygon: np.ndarray
+    # Translation-invariant results (shared-wall flags), computed once and kept by every translated copy.
+    invariants: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     def translated(self, east: float, north: float) -> FootprintScene:
         """Re-center the frame on a camera displaced by (east, north) meters."""
@@ -123,6 +125,7 @@ class FootprintScene:
             self.ends - offset,
             self.edge_feature,
             self.edge_polygon,
+            self.invariants,
         )
 
 
@@ -172,7 +175,7 @@ def _points_in_ring(points: np.ndarray, ring: np.ndarray) -> np.ndarray:
     return np.count_nonzero(straddles & (point_east < crossing_east), axis=1) % 2 == 1
 
 
-def _points_in_polygon(points: np.ndarray, polygon: tuple[np.ndarray, ...]) -> np.ndarray:
+def points_in_polygon(points: np.ndarray, polygon: tuple[np.ndarray, ...]) -> np.ndarray:
     inside = _points_in_ring(points, polygon[0])
     for hole in polygon[1:]:
         inside &= ~_points_in_ring(points, hole)
@@ -193,33 +196,107 @@ def facing_edges(scene: FootprintScene) -> np.ndarray:
     toward_camera = -midpoints / safe_distances[:, None]
     exterior = midpoints + toward_camera * offsets[:, None]
     interior = midpoints - toward_camera * offsets[:, None]
-    for polygon_index in np.unique(scene.edge_polygon[candidates]):
-        selected = np.flatnonzero(candidates & (scene.edge_polygon == polygon_index))
-        polygon = scene.polygons[polygon_index]
-        facing[selected] = ~_points_in_polygon(exterior[selected], polygon) & _points_in_polygon(interior[selected], polygon)
+    selected = np.flatnonzero(candidates)
+    inside = _points_in_own_polygons(scene, np.concatenate((exterior[selected], interior[selected])), np.tile(scene.edge_polygon[selected], 2))
+    facing[selected] = ~inside[:len(selected)] & inside[len(selected):]
     return facing
 
 
-def shared_with_other_feature(scene: FootprintScene, feature_index: int, start: np.ndarray, end: np.ndarray) -> bool:
-    """True when another footprint's wall covers nearly all of this wall line."""
-    direction = end - start
-    length = float(np.hypot(*direction))
-    if length < MINIMUM_FACING_DISTANCE_M:
-        return False
-    others = scene.edge_feature != feature_index
-    first = scene.starts[others] - start
-    second = scene.ends[others] - start
-    first_offset = np.abs(first[:, 0] * direction[1] - first[:, 1] * direction[0]) / length
-    second_offset = np.abs(second[:, 0] * direction[1] - second[:, 1] * direction[0]) / length
-    collinear = np.maximum(first_offset, second_offset) <= SHARED_WALL_TOLERANCE_M
-    first_projection = first @ direction / length
-    second_projection = second @ direction / length
-    overlap = np.maximum(
-        0.0,
-        np.minimum(length, np.maximum(first_projection, second_projection))
-        - np.maximum(0.0, np.minimum(first_projection, second_projection)),
+def _points_in_own_polygons(scene: FootprintScene, points: np.ndarray, point_polygon: np.ndarray) -> np.ndarray:
+    """``points_in_polygon(points[i], scene.polygons[point_polygon[i]])`` for every point in one pass.
+
+    Each point is paired only with the edges of its own polygon's rings; the crossing arithmetic is
+    ``_points_in_ring``'s element by element, so the answers are the same.
+    """
+    inside = np.zeros(len(points), dtype=bool)
+    pair_counts = np.zeros(len(scene.polygons), dtype=np.int64)
+    for polygon_index in np.unique(point_polygon):
+        pair_counts[polygon_index] = sum(max(len(ring) - 1, 0) for ring in scene.polygons[polygon_index])
+    # Bounded blocks of points keep the (point, edge) arrays small next to one huge footprint.
+    ends = np.cumsum(pair_counts[point_polygon])
+    start = 0
+    while start < len(points):
+        stop = max(start + 1, int(np.searchsorted(ends, (ends[start - 1] if start else 0) + POINT_IN_POLYGON_PAIRS, side="right")))
+        inside[start:stop] = _points_in_own_polygons_block(scene, points[start:stop], point_polygon[start:stop])
+        start = stop
+    return inside
+
+
+def _points_in_own_polygons_block(scene: FootprintScene, points: np.ndarray, point_polygon: np.ndarray) -> np.ndarray:
+    rings = [(polygon_index, ring_index, ring) for polygon_index in np.unique(point_polygon) for ring_index, ring in enumerate(scene.polygons[polygon_index]) if len(ring) > 1]
+    inside = np.zeros(len(points), dtype=bool)
+    if not rings:
+        return inside
+    first = np.concatenate([ring[:-1] for _, _, ring in rings])
+    second = np.concatenate([ring[1:] for _, _, ring in rings])
+    ring_edges = np.array([len(ring) - 1 for _, _, ring in rings], dtype=np.int64)
+    ring_start = np.cumsum(ring_edges) - ring_edges
+    ring_polygon = np.array([polygon_index for polygon_index, _, _ in rings], dtype=np.int64)
+    ring_hole = np.array([ring_index > 0 for _, ring_index, _ in rings], dtype=bool)
+    ring_outer = ~ring_hole
+    # Segments: one per (point, ring of the point's polygon), ordered by point; pairs: one per (segment, ring edge).
+    polygon_rings_start = np.searchsorted(ring_polygon, point_polygon, side="left")
+    polygon_rings_count = np.searchsorted(ring_polygon, point_polygon, side="right") - polygon_rings_start
+    segment_point = np.repeat(np.arange(len(points)), polygon_rings_count)
+    segment_ring = np.repeat(polygon_rings_start, polygon_rings_count) + (
+        np.arange(len(segment_point)) - np.repeat(np.cumsum(polygon_rings_count) - polygon_rings_count, polygon_rings_count)
     )
-    return bool(np.any(collinear & (overlap >= length - SHARED_WALL_TOLERANCE_M)))
+    segment_edges = ring_edges[segment_ring]
+    pair_segment = np.repeat(np.arange(len(segment_point)), segment_edges)
+    pair_edge = np.repeat(ring_start[segment_ring], segment_edges) + (np.arange(len(pair_segment)) - np.repeat(np.cumsum(segment_edges) - segment_edges, segment_edges))
+    pair_point = segment_point[pair_segment]
+    point_east, point_north = points[pair_point, 0], points[pair_point, 1]
+    edge_first, edge_second = first[pair_edge], second[pair_edge]
+    straddles = (edge_first[:, 1] > point_north) != (edge_second[:, 1] > point_north)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        crossing_east = (edge_second[:, 0] - edge_first[:, 0]) * (point_north - edge_first[:, 1]) / (edge_second[:, 1] - edge_first[:, 1]) + edge_first[:, 0]
+    crossings = np.bincount(pair_segment, weights=straddles & (point_east < crossing_east), minlength=len(segment_point))
+    odd = crossings.astype(np.int64) % 2 == 1
+    inside[segment_point[odd & ring_outer[segment_ring]]] = True
+    inside[segment_point[odd & ring_hole[segment_ring]]] = False
+    return inside
+
+
+def shared_wall_edges(scene: FootprintScene) -> np.ndarray:
+    """Whether another footprint's wall covers nearly all of each wall line (a party wall).
+
+    Candidate pairs come from an STR tree of the edges, so the cost grows with the
+    number of nearby edge pairs instead of the square of the edge count. The flags do not
+    depend on where the camera is, so they are cached on the scene and its translations.
+    """
+    cached = scene.invariants.get("shared")
+    if cached is not None:
+        return cached
+    count = len(scene.starts)
+    shared = np.zeros(count, dtype=bool)
+    if count:
+        lines = shapely.linestrings(np.stack((scene.starts, scene.ends), axis=1))
+        tree = shapely.STRtree(lines)
+        # Any wall that passes the test lies within the tolerance of this wall, so dwithin finds every candidate.
+        target, other = tree.query(lines, predicate="dwithin", distance=SHARED_WALL_TOLERANCE_M * (1 + 1e-6) + 1e-9)
+        keep = scene.edge_feature[target] != scene.edge_feature[other]
+        target, other = target[keep], other[keep]
+        start = scene.starts[target]
+        direction = scene.ends[target] - start
+        length = np.hypot(direction[:, 0], direction[:, 1])
+        valid = length >= MINIMUM_FACING_DISTANCE_M
+        safe = np.where(valid, length, 1.0)
+        first = scene.starts[other] - start
+        second = scene.ends[other] - start
+        first_offset = np.abs(first[:, 0] * direction[:, 1] - first[:, 1] * direction[:, 0]) / safe
+        second_offset = np.abs(second[:, 0] * direction[:, 1] - second[:, 1] * direction[:, 0]) / safe
+        collinear = np.maximum(first_offset, second_offset) <= SHARED_WALL_TOLERANCE_M
+        first_projection = np.einsum("ij,ij->i", first, direction) / safe
+        second_projection = np.einsum("ij,ij->i", second, direction) / safe
+        overlap = np.maximum(
+            0.0,
+            np.minimum(length, np.maximum(first_projection, second_projection))
+            - np.maximum(0.0, np.minimum(first_projection, second_projection)),
+        )
+        hit = valid & collinear & (overlap >= length - SHARED_WALL_TOLERANCE_M)
+        shared[np.unique(target[hit])] = True
+    scene.invariants["shared"] = shared
+    return shared
 
 
 def _clear_lines_of_sight(scene: FootprintScene, targets: np.ndarray) -> np.ndarray:
@@ -227,23 +304,42 @@ def _clear_lines_of_sight(scene: FootprintScene, targets: np.ndarray) -> np.ndar
     clear = np.ones(len(targets), dtype=bool)
     if not len(targets) or not len(scene.starts):
         return clear
-    edges = scene.ends - scene.starts
-    anchor_cross_edge = scene.starts[:, 0] * edges[:, 1] - scene.starts[:, 1] * edges[:, 0]
-    chunk = max(1, OCCLUSION_CHUNK_ELEMENTS // len(edges))
-    for offset in range(0, len(targets), chunk):
-        target = targets[offset:offset + chunk]
+    all_edges = scene.ends - scene.starts
+    # An edge farther from the camera than a target cannot cross the sight line to it (the line lies inside the
+    # disk of that radius), so targets are processed nearest first against the edges that are close enough.
+    squared = np.einsum("ij,ij->i", all_edges, all_edges)
+    fraction = np.where(squared > 0, np.clip(-np.einsum("ij,ij->i", scene.starts, all_edges) / np.where(squared > 0, squared, 1), 0, 1), 0)
+    edge_distance = np.hypot(*(scene.starts + all_edges * fraction[:, None]).T)
+    edge_order = np.argsort(edge_distance)
+    sorted_edge_distance = edge_distance[edge_order]
+    target_distance = np.hypot(targets[:, 0], targets[:, 1])
+    target_order = np.argsort(target_distance)
+    offset = 0
+    while offset < len(targets):
+        # Edges a block of targets must test, bounded by the block's farthest target.
+        reach = int(np.searchsorted(sorted_edge_distance, target_distance[target_order[min(offset + 255, len(targets) - 1)]], side="right"))
+        if reach == 0:
+            offset += 256
+            continue
+        chunk = max(1, min(256, OCCLUSION_CHUNK_ELEMENTS // reach))
+        indices = target_order[offset:offset + chunk]
+        nearby = edge_order[:reach]
+        starts, edges = scene.starts[nearby], all_edges[nearby]
+        anchor_cross_edge = starts[:, 0] * edges[:, 1] - starts[:, 1] * edges[:, 0]
+        target = targets[indices]
         target_east, target_north = target[:, :1], target[:, 1:]
         denominator = target_east * edges[:, 1] - target_north * edges[:, 0]
         valid = np.abs(denominator) >= PARALLEL_EPSILON
         with np.errstate(divide="ignore", invalid="ignore"):
             ray_fraction = anchor_cross_edge / denominator
-            edge_fraction = (scene.starts[:, 0] * target_north - scene.starts[:, 1] * target_east) / denominator
+            edge_fraction = (starts[:, 0] * target_north - starts[:, 1] * target_east) / denominator
         blocked = (
             valid
             & (ray_fraction > RAY_FRACTION_EPSILON) & (ray_fraction < 1 - RAY_FRACTION_EPSILON)
             & (edge_fraction >= 0) & (edge_fraction <= 1)
         )
-        clear[offset:offset + chunk] = ~blocked.any(axis=1)
+        clear[indices] = ~blocked.any(axis=1)
+        offset += chunk
     return clear
 
 
@@ -257,11 +353,7 @@ class VisibleFacade:
 
 def visible_facades(scene: FootprintScene) -> list[VisibleFacade]:
     """Every exterior, unshared wall interval with an unobstructed sight line."""
-    facing = facing_edges(scene)
-    candidates = [
-        index for index in np.flatnonzero(facing)
-        if not shared_with_other_feature(scene, int(scene.edge_feature[index]), scene.starts[index], scene.ends[index])
-    ]
+    candidates = list(np.flatnonzero(facing_edges(scene) & ~shared_wall_edges(scene)))
     if not candidates:
         return []
     starts, ends = scene.starts[candidates], scene.ends[candidates]
@@ -271,20 +363,24 @@ def visible_facades(scene: FootprintScene) -> list[VisibleFacade]:
     local_index = np.arange(len(owners)) - np.repeat(np.cumsum(counts) - counts, counts)
     fractions = (local_index + 0.5) / counts[owners]
     samples = starts[owners] + (ends - starts)[owners] * fractions[:, None]
-    clear = np.split(_clear_lines_of_sight(scene, samples), np.cumsum(counts)[:-1])
-    facades = []
-    for position, edge_index in enumerate(candidates):
-        flags, total = clear[position], int(counts[position])
-        start, direction = starts[position], ends[position] - starts[position]
-        # Collapse runs of clear samples into visible wall intervals.
-        padded = np.concatenate(([False], flags, [False]))
-        changes = np.flatnonzero(padded[1:] != padded[:-1])
-        for run_start, run_end in zip(changes[::2], changes[1::2]):
-            first = start + direction * (run_start / total)
-            second = start + direction * (run_end / total)
-            midpoint = (first + second) / 2
-            facades.append(VisibleFacade(int(scene.edge_feature[edge_index]), first, second, float(np.hypot(*midpoint))))
-    return facades
+    clear = _clear_lines_of_sight(scene, samples)
+    # Collapse runs of clear samples into visible wall intervals: a run opens at a clear sample whose predecessor on
+    # the same wall is blocked (or absent) and closes after one whose successor is. Runs come out in wall order.
+    last = local_index == counts[owners] - 1
+    opens = np.flatnonzero(clear & ((local_index == 0) | ~np.concatenate(([False], clear[:-1]))))
+    closes = np.flatnonzero(clear & (last | ~np.concatenate((clear[1:], [False]))))
+    run_owner = owners[opens]
+    totals = counts[run_owner]
+    run_starts, directions = starts[run_owner], (ends - starts)[run_owner]
+    firsts = run_starts + directions * (local_index[opens] / totals)[:, None]
+    seconds = run_starts + directions * ((local_index[closes] + 1) / totals)[:, None]
+    midpoints = (firsts + seconds) / 2
+    distances = np.hypot(midpoints[:, 0], midpoints[:, 1])
+    features = scene.edge_feature[np.asarray(candidates)[run_owner]]
+    return [
+        VisibleFacade(int(feature), first, second, float(distance))
+        for feature, first, second, distance in zip(features, firsts, seconds, distances)
+    ]
 
 
 def nearest_wall_distances(scene: FootprintScene) -> np.ndarray:
@@ -367,6 +463,74 @@ def render_facade(
     owner_buffer[window] = np.where(closer, owner, owner_buffer[window])
 
 
+def facade_silhouette(
+    facades: list[VisibleFacade], heading_degrees: float, width: int, height: int, wall_tops_m: np.ndarray, wall_bottoms_m: np.ndarray,
+) -> np.ndarray:
+    """The pixels ``render_facade`` would draw for any of ``facades``, as one boolean image, without a depth test.
+
+    Which wall is nearest does not matter where only the union is wanted (the pose search's silhouette IoU), so
+    every wall's column spans are computed at once and merged with a per-column difference array. The arithmetic
+    is ``render_facade``'s, operation by operation (float32 rounding of the depths included), so the result is
+    exactly ``owner_buffer != 0`` after rendering the same walls. ``wall_*_m[i]`` belong to ``facades[i]``.
+    """
+    heading = math.radians(heading_degrees)
+    starts, counts, first_east, first_north, edge_east, edge_north, numerators, tops_m, bottoms_m = ([] for _ in range(9))
+    for index, facade in enumerate(facades):
+        (east, north), (second_east, second_north) = facade.start, facade.end
+        along_east, along_north = second_east - east, second_north - north
+        if math.hypot(along_east, along_north) < MINIMUM_RENDER_EDGE_M:
+            continue
+        first_angle = _wrap_radians(math.atan2(east, north) - heading)
+        second_angle = first_angle + _wrap_radians(math.atan2(second_east, second_north) - heading - first_angle)
+        if abs(second_angle - first_angle) >= math.pi:
+            continue
+        first_column = (first_angle / (2 * math.pi) + 0.5) * width
+        second_column = first_column + (second_angle - first_angle) / (2 * math.pi) * width
+        start_column = math.floor(min(first_column, second_column))
+        end_column = math.ceil(max(first_column, second_column))
+        if end_column - start_column >= width:
+            continue
+        starts.append(start_column)
+        counts.append(end_column - start_column + 1)
+        first_east.append(east)
+        first_north.append(north)
+        edge_east.append(along_east)
+        edge_north.append(along_north)
+        numerators.append(east * along_north - north * along_east)
+        tops_m.append(wall_tops_m[index])
+        bottoms_m.append(wall_bottoms_m[index])
+    silhouette = np.zeros((height, width), dtype=bool)
+    if not counts:
+        return silhouette
+    count = np.asarray(counts, dtype=np.int64)
+    owner = np.repeat(np.arange(len(count)), count)
+    columns = (np.repeat(np.asarray(starts, dtype=np.int64), count) + np.arange(len(owner)) - np.repeat(np.cumsum(count) - count, count)).astype(np.int32)
+
+    def per_column(values: list[float]) -> np.ndarray:
+        return np.asarray(values, dtype=np.float64)[owner]
+
+    first_east_c, first_north_c, edge_east_c, edge_north_c = map(per_column, (first_east, first_north, edge_east, edge_north))
+    relative_angles = ((columns + 0.5) / width - 0.5) * 2 * math.pi
+    ray_east = np.sin(heading + relative_angles)
+    ray_north = np.cos(heading + relative_angles)
+    denominator = ray_east * edge_north_c - ray_north * edge_east_c
+    valid = np.abs(denominator) > PARALLEL_EPSILON
+    distances = np.full(columns.shape, np.inf, dtype=np.float32)
+    fractions = np.full(columns.shape, -1.0, dtype=np.float32)
+    distances[valid] = per_column(numerators)[valid] / denominator[valid]
+    fractions[valid] = (first_east_c[valid] * ray_north[valid] - first_north_c[valid] * ray_east[valid]) / denominator[valid]
+    valid &= (distances > MINIMUM_RENDER_DISTANCE_M) & (fractions >= -1e-5) & (fractions <= 1.00001)
+    columns, column_distances = columns[valid] % width, distances[valid].astype(np.float64)
+    tops = np.maximum(0, np.ceil((0.5 - np.arctan2(per_column(tops_m)[valid], column_distances) / math.pi) * height)).astype(np.int64)
+    bottoms = np.minimum(height - 1, np.floor((0.5 - np.arctan2(per_column(bottoms_m)[valid], column_distances) / math.pi) * height)).astype(np.int64)
+    drawn = bottoms >= tops
+    columns, tops, bottoms = columns[drawn], tops[drawn], bottoms[drawn]
+    # +1 where a span starts, -1 below where it ends; a pixel is drawn when the running sum down its column is positive.
+    changes = np.bincount(tops * width + columns, minlength=(height + 1) * width) - np.bincount((bottoms + 1) * width + columns, minlength=(height + 1) * width)
+    silhouette[:] = np.cumsum(changes.reshape(height + 1, width), axis=0)[:height] > 0
+    return silhouette
+
+
 def free_space_offset(
     scene: FootprintScene, blocking_features: np.ndarray, clearance_m: float, maximum_shift_m: float,
 ) -> tuple[float, float] | None:
@@ -378,20 +542,25 @@ def free_space_offset(
     from every blocking footprint otherwise, and ``None`` when no such point
     exists within ``maximum_shift_m``.
     """
-    try:
-        geometry = importlib.import_module("shapely.geometry")
-        operations = importlib.import_module("shapely.ops")
-    except ImportError as error:
-        raise RuntimeError("Camera position repair requires Shapely. Run uv sync, then retry.") from error
+    # Every vertex of a footprint's repaired (buffer(0)) and then buffered outline lies within ``clearance_m`` of the
+    # footprint's own bounding box, so when the camera is outside all of those boxes it is already clear. Most cameras
+    # stand in a street, and this skips the union of the whole neighborhood for them.
+    reach = clearance_m * (1 + 1e-6) + 1e-9
+    if not any(
+        blocking_features[feature_index] and len(rings)
+        and (np.vstack(rings).min(axis=0) <= reach).all() and (np.vstack(rings).max(axis=0) >= -reach).all()
+        for feature_index, rings in zip(scene.polygon_feature, scene.polygons)
+    ):
+        return 0.0, 0.0
     polygons = [
-        geometry.Polygon(rings[0], rings[1:]).buffer(0)
+        shapely.Polygon(rings[0], rings[1:]).buffer(0)
         for feature_index, rings in zip(scene.polygon_feature, scene.polygons)
         if blocking_features[feature_index]
     ]
     if not polygons:
         return 0.0, 0.0
-    obstacles = operations.unary_union(polygons).buffer(clearance_m)
-    camera = geometry.Point(0.0, 0.0)
+    obstacles = shapely.unary_union(polygons).buffer(clearance_m)
+    camera = shapely.Point(0.0, 0.0)
     if not obstacles.contains(camera):
         return 0.0, 0.0
     # Courtyards and light wells are open space too, but enclosed by the block.
@@ -400,8 +569,8 @@ def free_space_offset(
     open_space = neighborhood.difference(obstacles)
     components = getattr(open_space, "geoms", [open_space])
     streets = [component for component in components if not component.is_empty and component.intersects(neighborhood.exterior)]
-    free = operations.unary_union(streets).intersection(camera.buffer(maximum_shift_m)) if streets else None
+    free = shapely.unary_union(streets).intersection(camera.buffer(maximum_shift_m)) if streets else None
     if free is None or free.is_empty:
         return None
-    nearest = operations.nearest_points(free, camera)[0]
+    nearest = shapely.ops.nearest_points(free, camera)[0]
     return float(nearest.x), float(nearest.y)

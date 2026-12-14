@@ -6,6 +6,8 @@ import math
 from functools import lru_cache
 from typing import Any
 
+import numpy as np
+
 
 def perspective_tile(
     panorama: Any,
@@ -21,8 +23,11 @@ def perspective_tile(
     of view; ``height`` (default: square) extends the view vertically with
     the same focal length, e.g. a portrait tile spanning a facade base to roof.
     """
-    np = __import__("numpy")
-    source_height, source_width = panorama.shape[:2]
+    return sample_rays(panorama, perspective_rays(yaw, pitch, size, field_of_view_degrees, height))
+
+
+def perspective_rays(yaw: float, pitch: float, size: int, field_of_view_degrees: float, height: int | None = None) -> tuple[Any, Any]:
+    """Longitude and latitude (radians) of every pixel of a ``perspective_tile`` view: compute once, sample several layers."""
     height = size if height is None else height
     aspect = height / size
     columns = (np.arange(size, dtype=np.float32) + 0.5) / size * 2 - 1
@@ -40,6 +45,13 @@ def perspective_tile(
     pitched_z = -math.sin(pitch) * direction_y + math.cos(pitch) * direction_z
     latitude = np.arcsin(np.clip(pitched_y, -1, 1))
     longitude = np.arctan2(direction_x, pitched_z) + yaw
+    return longitude, latitude
+
+
+def sample_rays(panorama: Any, rays: tuple[Any, Any]) -> tuple[Any, Any, Any]:
+    """Nearest-neighbor ``perspective_tile`` of ``panorama`` along ``perspective_rays``, with the source coordinates."""
+    longitude, latitude = rays
+    source_height, source_width = panorama.shape[:2]
     source_x = ((longitude / (2 * math.pi) + 0.5) % 1 * source_width).astype(np.int32)
     source_y = np.clip((0.5 - latitude / math.pi) * source_height, 0, source_height - 1).astype(np.int32)
     return panorama[source_y, source_x], source_x, source_y
@@ -110,7 +122,6 @@ def tile_visibility(width: int, height: int, yaw: float, pitch: float, field_of_
     Association needs only this mask; computing it without PyTorch keeps a
     cached re-association from importing it.
     """
-    np = __import__("numpy")
     latitude = (0.5 - (np.arange(height, dtype=np.float32) + 0.5) / height) * math.pi
     longitude = ((np.arange(width, dtype=np.float32) + 0.5) / width - 0.5) * 2 * math.pi - yaw
     cos_latitude = np.cos(latitude)[:, None]
@@ -155,3 +166,32 @@ def panorama_to_tile_grid(
     vertical = -tile_y / (safe_z * field * aspect)
     visible = (tile_z > 1e-6) & (horizontal.abs() <= 1) & (vertical.abs() <= 1)
     return torch.stack((horizontal, vertical), dim=-1)[None], visible
+
+
+def level_matrix(camera_up: tuple[float, float, float] | None) -> Any:
+    """The rotation ``L`` taking a level direction to the frame of a camera whose world up is ``camera_up``.
+
+    The smallest rotation taking (0, 1, 0) to ``camera_up`` (Rodrigues about (z, 0, -x)), so the
+    image center keeps its heading; the viewer's ``levelMatrix`` is the same matrix. A panorama
+    direction ``p`` is ``L^T p`` once leveled. Identity when unknown or when the camera points so
+    far up or down (``y < 0.5``) that it has no horizon to restore.
+    """
+    if camera_up is None or camera_up[1] < 0.5:
+        return np.eye(3)
+    x, y, z = camera_up
+    k = 1 / (1 + y)
+    return np.array([[1 - x * x * k, x, -x * z * k], [-x, y, -z], [-x * z * k, z, 1 - z * z * k]])
+
+
+def pixel_directions(rows: Any, columns: Any, width: int, height: int) -> Any:
+    """Unit directions (x right, y up, z forward) of panorama pixel centers, in the panorama's own frame."""
+    azimuth = ((np.asarray(columns) + 0.5) / width - 0.5) * 2 * math.pi
+    elevation = (0.5 - (np.asarray(rows) + 0.5) / height) * math.pi
+    cosine = np.cos(elevation)
+    return np.stack((np.sin(azimuth) * cosine, np.sin(elevation), np.cos(azimuth) * cosine), axis=-1)
+
+
+def level_elevations(rows: Any, columns: Any, width: int, height: int, level: Any) -> Any:
+    """Elevation in radians above the true horizon of panorama pixels taken by a camera tilted by ``level``."""
+    leveled = pixel_directions(rows, columns, width, height) @ level  # row vectors: p^T L = (L^T p)^T
+    return np.arcsin(np.clip(leveled[..., 1], -1, 1))

@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
-import json
 import importlib
+import json
 import math
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from statistics import median
-from typing import Any, Callable
+from typing import Any
+
+import numpy as np
+from PIL import Image
 
 from .analysis_cache import canonical_json_sha256, file_sha256
-from .multi_view_analysis import distance_meters, has_valid_heading, nearby_panoramas, panorama_coordinates
+from .geo import distance_meters
+from .multi_view_analysis import (
+    has_valid_heading,
+    nearby_panoramas,
+    panorama_coordinates,
+)
 from .panorama_geometry import perspective_tile
-
 
 SFM_VERSION = 3
 SFM_CUBE_SIZE = 768
@@ -76,24 +84,7 @@ def load_sfm_refinement(data_root: Path, dataset_id: str, image_id: str) -> dict
     return payload if payload.get("input_sha256") == expected else None
 
 
-def _require_pycolmap() -> Any:
-    try:
-        return importlib.import_module("pycolmap")
-    except ImportError as error:
-        raise RuntimeError("Pose refinement requires PyCOLMAP. Run uv sync, then retry.") from error
-
-
-def _require_sfm_dependencies() -> tuple[Any, Any]:
-    try:
-        np = __import__("numpy")
-        Image = __import__("PIL.Image", fromlist=["Image"])
-    except ImportError as error:
-        raise RuntimeError("Pose refinement requires Pillow and NumPy. Run uv sync, then retry.") from error
-    return np, Image
-
-
 def _write_cube_faces(data_root: Path, dataset_id: str, images: list[dict[str, Any]], destination: Path) -> dict[str, str]:
-    np, Image = _require_sfm_dependencies()
     face_images = {}
     for image in images:
         local_file = image.get("local_file")
@@ -190,7 +181,6 @@ def _sparse_depth_samples(
     model: Any, face_images: dict[str, str], image_id: str, accepted_panorama_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return deduplicated metric depths for sparse points observed in one panorama."""
-    np, _ = _require_sfm_dependencies()
     samples: dict[tuple[float, float], tuple[float, dict[str, Any]]] = {}
     for point_id in model.point3D_ids():
         point = model.point3D(point_id)
@@ -273,8 +263,7 @@ def refine_nearby_poses(
     _heading_degrees(current_image)
     for image in selected_images:
         _heading_degrees(image)
-    pycolmap = _require_pycolmap()
-    np, _ = _require_sfm_dependencies()
+    pycolmap = importlib.import_module("pycolmap")
     current_id = str(current_image["id"])
     with tempfile.TemporaryDirectory(prefix="panorama-sfm-") as directory:
         workspace = Path(directory)

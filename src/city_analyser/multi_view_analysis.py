@@ -10,8 +10,8 @@ from typing import Any
 
 from .analysis_cache import canonical_json_sha256
 from .building_analysis import ANALYSIS_VERSION, load_analysis
+from .geo import distance_meters
 
-EARTH_RADIUS_M = 6_371_008.8
 MULTI_VIEW_ANALYSIS_VERSION = 2
 MAX_NEARBY_PANORAMAS = 7
 NEARBY_PANORAMA_RADIUS_M = 45.0
@@ -37,15 +37,6 @@ def panorama_coordinates(image: dict[str, Any]) -> tuple[float, float] | None:
 def has_valid_heading(image: dict[str, Any]) -> bool:
     value = image.get("computed_compass_angle_deg")
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
-def distance_meters(first: tuple[float, float], second: tuple[float, float]) -> float:
-    first_longitude, first_latitude = (math.radians(value) for value in first)
-    second_longitude, second_latitude = (math.radians(value) for value in second)
-    latitude_delta = second_latitude - first_latitude
-    longitude_delta = second_longitude - first_longitude
-    a = math.sin(latitude_delta / 2) ** 2 + math.cos(first_latitude) * math.cos(second_latitude) * math.sin(longitude_delta / 2) ** 2
-    return EARTH_RADIUS_M * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
 def maximum_independent_indices(coordinates: list[tuple[float, float]]) -> tuple[int, ...]:

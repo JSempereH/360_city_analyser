@@ -9,10 +9,15 @@ panorama is hidden from the analysis.
 
 from __future__ import annotations
 
-import importlib
 import os
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from .analysis_cache import file_sha256
+from .stage_cache import load_stage, save_stage, stage_key
 
 QUALITY_VERSION = 1
 # Fixed width, so the same scene scores the same at any download resolution.
@@ -47,7 +52,6 @@ def quality_thresholds() -> dict[str, float]:
 
 def laplacian_variance(gray: Any) -> float:
     """Variance of the 4-neighbor Laplacian: low values mean few sharp edges (blur)."""
-    np = __import__("numpy")
     values = gray.astype(np.float32)
     laplacian = values[:-2, 1:-1] + values[2:, 1:-1] + values[1:-1, :-2] + values[1:-1, 2:] - 4 * values[1:-1, 1:-1]
     return float(laplacian.var())
@@ -66,9 +70,8 @@ def quality_flags(facts: dict[str, Any], thresholds: dict[str, float]) -> list[s
     return flags
 
 
-def panorama_quality(image_path: Path) -> dict[str, Any]:
-    np = __import__("numpy")
-    Image = importlib.import_module("PIL.Image")
+def _band_measures(image_path: Path) -> tuple[float, float]:
+    """Sharpness and brightness of the facade band: the slow part, a decode and resize of the whole panorama."""
     with Image.open(image_path) as source:
         gray = source.convert("L")
         gray = gray.resize((QUALITY_WIDTH, QUALITY_WIDTH // 2), Image.Resampling.LANCZOS)
@@ -76,10 +79,27 @@ def panorama_quality(image_path: Path) -> dict[str, Any]:
     top = round(height * (90.0 - FACADE_BAND_DEGREES[1]) / 180.0)
     bottom = round(height * (90.0 - FACADE_BAND_DEGREES[0]) / 180.0)
     band = np.asarray(gray)[top:bottom]
+    return round(laplacian_variance(band), 2), round(float(band.mean()), 2)
+
+
+def panorama_quality(image_path: Path, data_root: Path | None = None) -> dict[str, Any]:
+    """Quality facts and flags of one panorama; with ``data_root`` the measures are kept in the stage cache,
+    keyed by the image bytes, so re-associating a panorama does not decode it again."""
+    measures, key = None, ""
+    if data_root is not None:
+        key = stage_key("quality", {"version": QUALITY_VERSION, "width": QUALITY_WIDTH, "band": list(FACADE_BAND_DEGREES),
+                                    "panorama_sha256": file_sha256(image_path)})
+        stored = load_stage(data_root, "quality", key)
+        if stored is not None:
+            measures = float(stored["sharpness"]), float(stored["brightness"])
+    if measures is None:
+        measures = _band_measures(image_path)
+        if data_root is not None:
+            save_stage(data_root, "quality", key, sharpness=measures[0], brightness=measures[1])
     facts: dict[str, Any] = {
         "version": QUALITY_VERSION,
-        "sharpness": round(laplacian_variance(band), 2),
-        "brightness": round(float(band.mean()), 2),
+        "sharpness": measures[0],
+        "brightness": measures[1],
         "file_bytes": image_path.stat().st_size,
     }
     facts["flags"] = quality_flags(facts, quality_thresholds())

@@ -17,6 +17,7 @@ scoring rerun in seconds, which is what threshold and policy tuning needs.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import sys
 import time
@@ -24,12 +25,22 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 from city_analyser import building_analysis as analysis
+from city_analyser import (
+    facade_geometry,
+    osm_footprints,
+    pose_search,
+    semantic_segmentation,
+    wall_rendering,
+)
 from city_analyser.download_models import MODEL_ALIASES
 from evaluation import cache
 
 REPORT_ROOT = cache.CACHE_ROOT / "reports"
+# The modules whose constants --set and --no-repair override (a name imported by value is overridden in each).
+PIPELINE_MODULES = (analysis, pose_search, semantic_segmentation, wall_rendering, facade_geometry, osm_footprints)
 
 
 def _coordinates(image: dict[str, Any]) -> tuple[float, float, float]:
@@ -39,7 +50,7 @@ def _coordinates(image: dict[str, Any]) -> tuple[float, float, float]:
 
 def _load_panorama(dataset_id: str, image: dict[str, Any], corruption: str | None) -> Any:
     """The analysis-resolution panorama, optionally degraded (``NAME:SEVERITY``, see evaluation.corruptions)."""
-    panorama = analysis._load_analysis_panorama(Path("data") / dataset_id / image["local_file"])
+    panorama = semantic_segmentation.load_analysis_panorama(Path("data") / dataset_id / image["local_file"])
     if corruption:
         from evaluation import corruptions
 
@@ -59,7 +70,7 @@ def command_semantic(args: argparse.Namespace) -> None:
                 continue
             started = time.perf_counter()
             panorama = _load_panorama(dataset_id, image, args.corruption)
-            buildings, vegetation, *_ = analysis._segment_buildings(panorama, Path("models"), lambda _: None)
+            buildings, vegetation, *_ = semantic_segmentation.segment_buildings(panorama, Path("models"), lambda _: None)
             cache.save("semantic", args.variant, dataset_id, image["id"], buildings=buildings, vegetation=vegetation)
             print(f"{dataset_id} {image['id']} {time.perf_counter() - started:.1f}s", flush=True)
 
@@ -74,7 +85,7 @@ def command_instances(args: argparse.Namespace) -> None:
         settings["BUILDING_ANALYSIS_INSTANCE_SEGMENTER"] = args.segmenter
     if args.box_threshold is not None:
         settings["BUILDING_ANALYSIS_INSTANCE_BOX_THRESHOLD"] = str(args.box_threshold)
-    torch = __import__("torch")
+    import torch
     settings_path = cache.CACHE_ROOT / "instances" / args.variant / "settings.json"
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings_path.write_text(json.dumps(settings), encoding="utf-8")
@@ -103,18 +114,23 @@ def _instance_environment(variant: str) -> dict[str, str]:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
+def _set_constant(name: str, value: Any) -> None:
+    """Override an analysis constant in every module of the pipeline that defines or imports it."""
+    owners = [module for module in PIPELINE_MODULES if hasattr(module, name)]
+    if not owners:
+        raise SystemExit(f"unknown analysis constant: {name}")
+    for module in owners:
+        setattr(module, name, value)
+
+
 def command_associate(args: argparse.Namespace) -> None:
     output = REPORT_ROOT / args.tag
     output.mkdir(parents=True, exist_ok=True)
     if args.no_repair:
-        analysis.GPS_REPAIR_MAXIMUM_SHIFT_M = 0.0
-    import ast
-
+        _set_constant("GPS_REPAIR_MAXIMUM_SHIFT_M", 0.0)
     for assignment in args.set or []:
         name, value = assignment.split("=", 1)
-        if not hasattr(analysis, name):
-            raise SystemExit(f"unknown building_analysis constant: {name}")
-        setattr(analysis, name, ast.literal_eval(value))
+        _set_constant(name, ast.literal_eval(value))
     rows = []
     for dataset_id, image in cache.panoramas():
         semantic = cache.load("semantic", args.semantic, dataset_id, image["id"])
@@ -127,7 +143,7 @@ def command_associate(args: argparse.Namespace) -> None:
                 continue
             instance_map = stored["instance_map"]
         latitude, longitude, heading = _coordinates(image)
-        features = analysis.nearby_buildings(latitude, longitude)
+        features = osm_footprints.nearby_buildings(latitude, longitude)
         started = time.perf_counter()
         observed = semantic["buildings"]
         coverage = None
@@ -139,7 +155,7 @@ def command_associate(args: argparse.Namespace) -> None:
             if args.pose_mask == "instances":
                 # Same target as analyze_panorama.
                 observed = observed & (instance_map > 0)
-        pose = analysis._refine_camera_pose(observed, features, latitude, longitude, heading)
+        pose = pose_search.refine_camera_pose(observed, features, latitude, longitude, heading)
         diagnostics: list[dict[str, Any]] = []
         ids, _, metadata, links = analysis._assign_buildings_detailed(
             semantic["buildings"], semantic["vegetation"], features,
@@ -170,9 +186,8 @@ def command_associate(args: argparse.Namespace) -> None:
 
 
 def _overlay(dataset_id: str, image: dict[str, Any], ids: Any, instance_map: Any, destination: Path) -> None:
-    Image = __import__("PIL.Image", fromlist=["Image"])
     height = ids.shape[0]
-    panorama = analysis._load_analysis_panorama(Path("data") / dataset_id / image["local_file"]).astype(np.float32)
+    panorama = semantic_segmentation.load_analysis_panorama(Path("data") / dataset_id / image["local_file"]).astype(np.float32)
     palette = np.random.default_rng(3).integers(40, 255, (int(ids.max()) + 1, 3))
     labeled = ids > 0
     panorama[labeled] = panorama[labeled] * 0.45 + palette[ids][labeled] * 0.55
@@ -382,7 +397,7 @@ def main() -> None:
     associate.add_argument("--tag", required=True)
     associate.add_argument("--no-repair", action="store_true")
     associate.add_argument("--overlays", action="store_true")
-    associate.add_argument("--set", action="append", help="override a building_analysis constant, e.g. POSE_SEARCH_OFFSETS_M=(-4,0,4)")
+    associate.add_argument("--set", action="append", help="override an analysis constant, e.g. POSE_SEARCH_OFFSETS_M=(-4,0,4)")
     associate.add_argument("--pose-mask", choices=("semantic", "instances"), default="instances")
     associate.set_defaults(handler=command_associate)
     score = commands.add_parser("score")

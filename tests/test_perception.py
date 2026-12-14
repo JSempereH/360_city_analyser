@@ -8,13 +8,11 @@ from unittest.mock import patch
 
 import numpy as np
 import torch
+from PIL import Image
 
-from city_analyser import building_analysis
-from city_analyser import building_instances
+from city_analyser import building_analysis, building_instances, semantic_segmentation
 from city_analyser.panorama_geometry import perspective_tile, perspective_tiles_torch
 from city_analyser.stage_cache import STAGE_CACHE_DIRECTORY, load_stage, save_stage
-
-Image = __import__("PIL.Image", fromlist=["Image"])
 
 
 class PerceptionCacheTests(unittest.TestCase):
@@ -47,7 +45,7 @@ class PerceptionCacheTests(unittest.TestCase):
         return instance_map, [{"instance": 1, "score": 0.9, "views": [0], "pixels": int((instance_map > 0).sum())}]
 
     def perceive(self):
-        with patch.object(building_analysis, "_semantic_confidences", self.fake_semantic), \
+        with patch.object(building_analysis, "semantic_confidences", self.fake_semantic), \
                 patch.object(building_analysis, "segment_instances", self.fake_instances):
             return building_analysis.perceive_panorama(self.root, self.model_root, self.image_path, lambda _: None)
 
@@ -125,14 +123,14 @@ class PerceptionCacheTests(unittest.TestCase):
     def test_minimum_confidence_applies_to_quantized_confidences(self):
         confidence = np.array([[76, 77, 255]], dtype=np.uint8)
         with patch.dict(os.environ, {"BUILDING_ANALYSIS_MIN_CONFIDENCE": "0.30"}):
-            np.testing.assert_array_equal(building_analysis._confident(confidence), [[False, True, True]])
+            np.testing.assert_array_equal(semantic_segmentation.confident(confidence), [[False, True, True]])
 
 
 class PreloadTests(unittest.TestCase):
     def test_preload_loads_semantic_and_instance_models(self):
         with patch.dict(os.environ, {"BUILDING_ANALYSIS_DEVICE": "cpu", "BUILDING_ANALYSIS_MODEL": "b0", "BUILDING_ANALYSIS_INSTANCES": "on"}), \
-                patch.object(building_analysis, "_load_segmentation_model") as semantic, \
-                patch.object(building_analysis, "_load_instance_models") as instances:
+                patch.object(building_analysis, "load_segmentation_model") as semantic, \
+                patch.object(building_analysis, "load_instance_models") as instances:
             loaded = building_analysis.preload_models(Path("models"))
 
         semantic.assert_called_once()
@@ -158,6 +156,41 @@ class TileSamplingTests(unittest.TestCase):
             reference = perspective_tile(panorama, yaw, pitch, 96, 84, 144)[0].astype(float)
             sampled = tiles[index].permute(1, 2, 0).numpy()
             self.assertLess(np.abs(reference - sampled).mean(), 1.0)
+
+
+class Mask2FormerScoreTests(unittest.TestCase):
+    def outputs(self, batch=2, queries=12, classes=5, mask_size=24):
+        generator = torch.Generator().manual_seed(7)
+        return type("Output", (), {
+            "class_queries_logits": torch.randn(batch, queries, classes + 1, generator=generator) * 3,
+            "masks_queries_logits": torch.randn(batch, queries, mask_size, mask_size, generator=generator) * 4,
+        })()
+
+    def test_the_label_map_is_the_one_transformers_post_processing_returns(self):
+        import transformers
+
+        output = self.outputs()
+        expected = torch.stack(transformers.Mask2FormerImageProcessor().post_process_semantic_segmentation(output, target_sizes=[(64, 64)] * 2))
+
+        scores = semantic_segmentation._mask2former_class_scores(torch, output, 64)
+
+        self.assertEqual(tuple(scores.shape), (2, 5, 64, 64))
+        torch.testing.assert_close(scores.argmax(dim=1), expected, rtol=0, atol=0)
+
+    def test_confidences_are_the_winning_class_share_not_zero_or_one(self):
+        output = self.outputs()
+        processor = type("Processor", (), {"do_rescale": False, "do_normalize": False})()
+        model = lambda pixel_values: output  # noqa: E731 - the model only returns the fixed output
+        tiles = torch.zeros(2, 3, 64, 64)
+
+        building, vegetation = semantic_segmentation._tile_scores(torch, processor, model, "mask2former", tiles, 64, torch.device("cpu"), 1, 2)
+
+        labels = semantic_segmentation._mask2former_class_scores(torch, output, 64).argmax(dim=1)
+        self.assertTrue(torch.equal(building > 0, labels == 1))
+        self.assertTrue(torch.equal(vegetation > 0, labels == 2))
+        winners = building[labels == 1]
+        self.assertTrue(bool(((winners > 0) & (winners < 1)).all()))
+        self.assertGreater(len(torch.unique(winners)), 10)
 
 
 class MaskMergeTests(unittest.TestCase):
@@ -239,6 +272,54 @@ class BatchAnalysisTests(unittest.TestCase):
         self.assertIn("heading", report["rows"][0]["error"])
         self.assertEqual(report["rows"][1]["buildings"], 1)
 
+
+    def test_several_workers_associate_at_once_and_settle_in_order(self):
+        import concurrent.futures
+        import threading
+        import time
+
+        from city_analyser import batch_analysis
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "sample" / "images").mkdir(parents=True)
+            images = []
+            for identifier in map(str, range(1, 8)):
+                Image.fromarray(np.zeros((256, 512, 3), dtype=np.uint8)).save(root / "sample" / "images" / f"{identifier}.jpg")
+                images.append({
+                    "id": identifier, "local_file": f"images/{identifier}.jpg", "computed_compass_angle_deg": 10,
+                    "computed_geometry": {"type": "Point", "coordinates": [4.9, 52.3]},
+                })
+            (root / "sample" / "manifest.json").write_text(json.dumps({"images": images}), encoding="utf-8")
+            running, peak, guard = [0], [0], threading.Lock()
+
+            def associate(data_root, dataset_id, image, inputs, perception, features, progress, sfm_refinement=None):
+                with guard:
+                    running[0] += 1
+                    peak[0] = max(peak[0], running[0])
+                # Earlier panoramas take longer, so they finish after later ones.
+                time.sleep(0.05 * (8 - int(image["id"])))
+                with guard:
+                    running[0] -= 1
+                if image["id"] == "4":
+                    raise RuntimeError("transient")
+                return {"building_ids": {"way/1": {}}}
+
+            def thread_pool(max_workers, mp_context=None, initializer=None):
+                return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, initializer=initializer)
+
+            with patch.object(batch_analysis, "perceive", side_effect=lambda *args: "perception"), \
+                    patch.object(batch_analysis, "associate_panorama", side_effect=associate), \
+                    patch.object(batch_analysis, "nearby_buildings", return_value=[]), \
+                    patch.object(batch_analysis, "ProcessPoolExecutor", side_effect=thread_pool), \
+                    patch.object(batch_analysis, "RETRY_BACKOFF_S", 0), patch("builtins.print"):
+                report = batch_analysis.analyze_dataset(root, root / "models", "sample", backend=batch_analysis.AnalysisBackend("local"), workers=3, max_attempts=1)
+
+        self.assertEqual([row["image"] for row in report["rows"]], [str(index) for index in range(1, 8)])
+        self.assertEqual([row["image"] for row in report["rows"] if "error" in row], ["4"])
+        self.assertEqual((report["workers"], report["failed"]), (3, 1))
+        self.assertGreater(peak[0], 1)
+        self.assertLessEqual(peak[0], 3)
 
 if __name__ == "__main__":
     unittest.main()

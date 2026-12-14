@@ -11,12 +11,19 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
-from .building_analysis import ANALYSIS_VERSION, OSM_QUERY_RADIUS_M
+from shapely.geometry import shape
+
+from . import analysis_index
+from .building_analysis import ANALYSIS_VERSION
 from .footprint_corrections import MAXIMUM_CENTROID_SHIFT_M, load_record
-from .multi_view_analysis import distance_meters, panorama_coordinates
+from .geo import distance_meters
+from .multi_view_analysis import panorama_coordinates
+from .osm_footprints import OSM_QUERY_RADIUS_M
 
 # A dataset-wide offset needs several panoramas moved the same way: a
 # consistent shift points at misregistered footprints rather than GPS noise.
@@ -55,6 +62,22 @@ def current_analyses(data_root: Path, dataset_id: str | None = None) -> Iterator
                 yield dataset_dir.name, image, metadata
 
 
+def _current_diagnostics(data_root: Path, dataset_id: str | None) -> Iterator[tuple[str, dict[str, Any], list[dict[str, Any]]]]:
+    """``(dataset id, manifest image, footprint diagnostics)`` for every current analysis, from the analysis index."""
+    for dataset_dir in _datasets(data_root, dataset_id):
+        try:
+            by_image = analysis_index.diagnostics(dataset_dir, ANALYSIS_VERSION)
+        except sqlite3.Error:
+            # An unwritable or damaged index: read the analyses themselves.
+            for dataset, image, metadata in current_analyses(data_root, dataset_dir.name):
+                yield dataset, image, metadata.get("footprint_diagnostics", [])
+            continue
+        for image in _manifest_images(dataset_dir):
+            found = by_image.get(str(image["id"]))
+            if found is not None:
+                yield dataset_dir.name, image, found
+
+
 def _correction_status(osm_id: str) -> dict[str, Any] | None:
     # Parts of a split ("way/1/part-2") are corrected through their OSM element.
     record = load_record(osm_id.split("/part-")[0])
@@ -85,10 +108,10 @@ def footprint_issues(data_root: Path, dataset_id: str | None = None) -> dict[str
     buildings: dict[str, dict[str, Any]] = {}
     unexplained = []
     offsets: dict[str, list[dict[str, Any]]] = {}
-    for dataset, image, metadata in current_analyses(data_root, dataset_id):
+    for dataset, image, image_diagnostics in _current_diagnostics(data_root, dataset_id):
         coordinates = panorama_coordinates(image)
         reference = {"dataset": dataset, "image": str(image["id"])}
-        for diagnostic in metadata.get("footprint_diagnostics", []):
+        for diagnostic in image_diagnostics:
             kind = diagnostic.get("type")
             if kind in {"unsupported_footprint", "merged_footprint"}:
                 entry = buildings.setdefault(diagnostic["osm_id"], {"osm_id": diagnostic["osm_id"], "issues": {}, "panoramas": []})
@@ -130,6 +153,13 @@ def analysis_status(data_root: Path, dataset_id: str) -> dict[str, str]:
 
 def building_views(data_root: Path, dataset_id: str, osm_id: str) -> dict[str, Any]:
     """Panoramas of one dataset whose current analysis shows ``osm_id``, best evidence first."""
+    dataset_dir = data_root / dataset_id
+    order = {str(image["id"]): position for position, image in enumerate(_manifest_images(dataset_dir))}
+    try:
+        views, geometry = analysis_index.building_views(dataset_dir, osm_id, ANALYSIS_VERSION, order)
+        return {"osm_id": osm_id, "views": views, "geometry": geometry}
+    except sqlite3.Error:
+        pass  # an unwritable or damaged index: read the analyses themselves
     views, geometry = [], None
     for _, image, metadata in current_analyses(data_root, dataset_id):
         for building in (metadata.get("building_ids") or {}).values():
@@ -146,7 +176,7 @@ def building_views(data_root: Path, dataset_id: str, osm_id: str) -> dict[str, A
 
 def affected_panoramas(data_root: Path, geometry: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     """Panoramas whose association loads a footprint near ``geometry``."""
-    centroid = __import__("shapely.geometry", fromlist=["shape"]).shape(geometry).centroid
+    centroid = shape(geometry).centroid
     affected = []
     for dataset_dir in _datasets(data_root, None):
         for image in _manifest_images(dataset_dir):

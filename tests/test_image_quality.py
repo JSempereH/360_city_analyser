@@ -3,13 +3,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 from PIL import Image, ImageFilter
 
 from city_analyser.building_inspection.models import ViewEvidence
 from city_analyser.building_inspection.ranking import rank_views, view_evidence_score
-from city_analyser.image_quality import FLAGGED_RANK_WEIGHT, laplacian_variance, panorama_quality, quality_flags, quality_thresholds, rank_weight
-
-np = __import__("numpy")
+from city_analyser.image_quality import (
+    FLAGGED_RANK_WEIGHT,
+    laplacian_variance,
+    panorama_quality,
+    quality_flags,
+    quality_thresholds,
+    rank_weight,
+)
 
 
 def _textured_panorama(path: Path, blur: float = 0.0, brightness: float = 1.0) -> None:
@@ -41,6 +47,16 @@ class ImageQualityTests(unittest.TestCase):
             _textured_panorama(bright, brightness=4.0)
             self.assertIn("dark", panorama_quality(dark)["flags"])
             self.assertIn("overexposed", panorama_quality(bright)["flags"])
+
+    def test_measures_are_cached_by_image_bytes_and_flags_follow_the_current_thresholds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "pano.jpg"
+            _textured_panorama(image)
+            first = panorama_quality(image, Path(directory))
+            with patch("city_analyser.image_quality._band_measures", side_effect=AssertionError("decoded again")):
+                self.assertEqual(panorama_quality(image, Path(directory)), first)
+                with patch.dict("os.environ", {"BUILDING_ANALYSIS_MIN_SHARPNESS": "1e9"}):
+                    self.assertIn("blurry", panorama_quality(image, Path(directory))["flags"])
 
     def test_thresholds_come_from_the_environment_and_flags_are_pure(self):
         with patch.dict("os.environ", {"BUILDING_ANALYSIS_MIN_SHARPNESS": "5"}):

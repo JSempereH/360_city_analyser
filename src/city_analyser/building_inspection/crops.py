@@ -13,16 +13,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+
+import numpy as np
+from PIL import Image
 
 from ..analysis_cache import atomic_write_bytes
 from ..building_analysis import ANALYSIS_VERSION, panorama_analysis_files
-from ..panorama_geometry import perspective_tile
+from ..datasets import dataset_manifest
+from ..panorama_geometry import perspective_rays, sample_rays
 from .evidence import BuildingEvidenceNotFound, collect_building_evidence
 from .models import RANKING_FORMULA_VERSION, RankedView
 from .ranking import rank_views
-from .reporting import BUILDING_ID, _building_parts
+from .reporting import BUILDING_ID, building_parts
 
 CROP_SCHEMA_VERSION = 1
 # InternVL-style vision encoders tile at 448 px.
@@ -32,7 +37,7 @@ OTHER_BUILDING_FILL = 127
 
 
 def crops_directory(dataset_dir: Path, building_id: str) -> Path:
-    return dataset_dir / "crops" / Path(*_building_parts(building_id))
+    return dataset_dir / "crops" / Path(*building_parts(building_id))
 
 
 # Next to a building's crops: the views left out because their mask was flagged, with the reasons.
@@ -67,15 +72,14 @@ def analyzed_building_ids(dataset_dir: Path) -> list[str]:
 
 
 def _render(panorama: Any, id_mask: Any, view: RankedView, size: int, mask_others: bool) -> bytes:
-    np = __import__("numpy")
-    Image = __import__("PIL.Image", fromlist=["Image"])
     import io
     import math
 
     yaw, pitch, fov = math.radians(view.evidence.yaw_deg), math.radians(view.evidence.pitch_deg), view.evidence.fov_deg
-    tile, _, _ = perspective_tile(panorama, yaw, pitch, size, fov)
+    rays = perspective_rays(yaw, pitch, size, fov)
+    tile, _, _ = sample_rays(panorama, rays)
     if mask_others:
-        labels, _, _ = perspective_tile(id_mask, yaw, pitch, size, fov)
+        labels, _, _ = sample_rays(id_mask, rays)
         other = (labels > 0) & (labels != view.evidence.mask_ordinal)
         tile = tile.copy()
         tile[other] = OTHER_BUILDING_FILL
@@ -128,10 +132,7 @@ def export_building_crops(
     views, in rank order, so no unreviewed view takes the place of a removed one. A building with only flagged views
     gets no crop.
     """
-    from ..local_viewer import dataset_manifest
 
-    np = __import__("numpy")
-    Image = __import__("PIL.Image", fromlist=["Image"])
     dataset_dir = (data_root / dataset_id).resolve()
     manifest = dataset_manifest(data_root, dataset_id)
     wanted = analyzed_building_ids(dataset_dir) if building_ids is None else sorted(set(building_ids))

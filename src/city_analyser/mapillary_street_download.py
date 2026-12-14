@@ -24,10 +24,11 @@ from urllib.request import Request, urlopen
 
 from PIL import Image, UnidentifiedImageError
 
+from .analysis_cache import publish_mode
+from .geo import distance_meters
 
 API_URL = "https://graph.mapillary.com/images"
 MAPILLARY_APP_URL = "https://www.mapillary.com/app/?pKey={image_id}"
-EARTH_RADIUS_M = 6_371_008.8
 MAPILLARY_IMAGE_SIZES = ("256", "1024", "2048", "original")
 MAPILLARY_IMAGE_FIELDS = tuple(f"thumb_{size}_url" for size in MAPILLARY_IMAGE_SIZES)
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
@@ -104,14 +105,6 @@ def bbox_from_center(lat: float, lon: float, radius_m: float) -> tuple[float, fl
     if (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) >= 0.01:
         raise ValueError("center/radius area is too large for the Mapillary images endpoint")
     return bbox
-
-
-def haversine_m(lat_a: float, lon_a: float, lat_b: float, lon_b: float) -> float:
-    lat_a, lon_a, lat_b, lon_b = map(math.radians, (lat_a, lon_a, lat_b, lon_b))
-    delta_lat = lat_b - lat_a
-    delta_lon = lon_b - lon_a
-    half_chord = math.sin(delta_lat / 2) ** 2 + math.cos(lat_a) * math.cos(lat_b) * math.sin(delta_lon / 2) ** 2
-    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(half_chord))
 
 
 def point_from_image(image: dict[str, Any]) -> tuple[float, float] | None:
@@ -265,7 +258,7 @@ class PanoramaSelector:
         for row in range(lat_cell - 1, lat_cell + 2):
             for column in range(lon_cell - reach, lon_cell + reach + 1):
                 for other_lat, other_lon in self._cells.get((row, column), ()):
-                    if haversine_m(lat, lon, other_lat, other_lon) < self.min_spacing_m:
+                    if distance_meters((lon, lat), (other_lon, other_lat)) < self.min_spacing_m:
                         return True
         return False
 
@@ -282,7 +275,7 @@ class PanoramaSelector:
             if point is None:
                 continue
             lon, lat = point
-            if self.center and self.radius_m and haversine_m(self.center[0], self.center[1], lat, lon) > self.radius_m:
+            if self.center and self.radius_m and distance_meters((self.center[1], self.center[0]), (lon, lat)) > self.radius_m:
                 continue
             image = dict(image)
             image["_selected_geometry"] = {"type": "Point", "coordinates": [lon, lat]}
@@ -426,6 +419,7 @@ def download_image(url: str, destination: Path, overwrite: bool) -> tuple[bool, 
                 delete=False,
             ) as output:
                 temporary = Path(output.name)
+                publish_mode(output.fileno())
                 while chunk := response.read(1024 * 1024):
                     bytes_downloaded += len(chunk)
                     if bytes_downloaded > MAX_IMAGE_BYTES:

@@ -2,9 +2,11 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from unittest.mock import patch
+
+import numpy as np
 
 from city_analyser.analysis_backend import AnalysisBackend, perceive
 from city_analyser.building_analysis import Perception
@@ -16,7 +18,6 @@ class RemoteWorkerTests(unittest.TestCase):
         self.server = AnalysisWorker(("127.0.0.1", 0), Path("models"), "secret")
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/api/v2/perception"
-        np = __import__("numpy")
         self.perception = Perception(
             np.full((4, 8), 7, dtype=np.uint8), np.zeros((4, 8), dtype=np.uint8), "model", None, "cpu",
             np.ones((4, 8), dtype=np.uint16), [{"instance": 1}],

@@ -9,12 +9,16 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import numpy as np
-
-Image = __import__("PIL.Image", fromlist=["Image"])
+from PIL import Image
 
 from city_analyser.analysis_cache import analysis_input_sha256, file_sha256
 from city_analyser.building_analysis import ANALYSIS_VERSION, analysis_configuration
-from city_analyser.building_inspection import BuildingEvidenceNotFound, build_and_persist_report, load_report, report_paths
+from city_analyser.building_inspection import (
+    BuildingEvidenceNotFound,
+    build_and_persist_report,
+    load_report,
+    report_paths,
+)
 from city_analyser.building_inspection.assessment import geometry_fingerprint
 from city_analyser.building_inspection.evidence import collect_building_evidence
 from city_analyser.building_inspection.ranking import rank_views
@@ -261,9 +265,9 @@ class BuildingReportApiTests(BuildingFixture, unittest.TestCase):
             try:
                 with urlopen(Request(api_url, method="POST"), timeout=10) as response:
                     created = json.loads(response.read())
-                legacy_dir = project_root / "data" / "sample" / "reports" / "buildings" / "microsoft" / "1"
-                legacy_dir.mkdir(parents=True)
-                (legacy_dir / "view-01-overlay-deadbeef.jpg").write_bytes(b"legacy")
+                foreign_dir = project_root / "data" / "sample" / "reports" / "buildings" / "microsoft" / "1"
+                foreign_dir.mkdir(parents=True)
+                (foreign_dir / "view-01-overlay-deadbeef.jpg").write_bytes(b"not a building report")
                 for filename in ("report-v2.json", "report-v2.html"):
                     with self.subTest(filename), self.assertRaises(HTTPError) as raised:
                         urlopen(f"{data_url}/{filename}", timeout=10)

@@ -7,28 +7,27 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import quote, urlparse
 
 from .. import building_analysis
-from ..analysis_cache import atomic_write_bytes, file_sha256
-
+from ..analysis_cache import atomic_write_bytes, file_sha256, publish_mode
 from .assessment import assess_footprint
 from .evidence import collect_building_evidence
 from .models import RankedView
 from .ranking import RANKING_FORMULA_VERSION, rank_views
 from .screenshots import MAX_REPORT_SCREENSHOTS, render_screenshots
 
-
 REPORT_SCHEMA_VERSION = 3
 # OpenStreetMap elements, and parts of a reviewed split ("way/123/part-2").
 BUILDING_ID = re.compile(r"^(node|way|relation)/([1-9][0-9]*)(?:/(part-[1-9][0-9]*))?$")
 
 
-def _building_parts(building_id: str) -> tuple[str, ...]:
+def building_parts(building_id: str) -> tuple[str, ...]:
     match = BUILDING_ID.fullmatch(building_id)
     if not match:
         raise ValueError("building id must be an OpenStreetMap footprint identifier")
@@ -36,7 +35,7 @@ def _building_parts(building_id: str) -> tuple[str, ...]:
 
 
 def report_paths(dataset_dir: Path, building_id: str) -> tuple[Path, Path]:
-    directory = dataset_dir / "reports" / "buildings" / Path(*_building_parts(building_id))
+    directory = dataset_dir / "reports" / "buildings" / Path(*building_parts(building_id))
     return directory / f"report-v{REPORT_SCHEMA_VERSION}.json", directory / f"report-v{REPORT_SCHEMA_VERSION}.html"
 
 
@@ -48,12 +47,12 @@ def _safe_source_url(value: object) -> str | None:
 
 
 def _report_links(dataset_id: str, building_id: str) -> dict[str, str]:
-    base = f"/api/datasets/{quote(dataset_id, safe='')}/building-reports/{'/'.join(_building_parts(building_id))}"
+    base = f"/api/datasets/{quote(dataset_id, safe='')}/building-reports/{'/'.join(building_parts(building_id))}"
     return {"json": base, "html": f"{base}/html"}
 
 
 def _screenshot_url(dataset_id: str, building_id: str, filename: str) -> str:
-    return f"/data/{quote(dataset_id, safe='')}/reports/buildings/{'/'.join(_building_parts(building_id))}/{quote(filename, safe='')}"
+    return f"/data/{quote(dataset_id, safe='')}/reports/buildings/{'/'.join(building_parts(building_id))}/{quote(filename, safe='')}"
 
 
 def _report_directory(dataset_dir: Path, building_id: str) -> Path:
@@ -68,8 +67,9 @@ def _with_screenshots(dataset_dir: Path, dataset_id: str, building_id: str, view
         if view.rank <= MAX_REPORT_SCREENSHOTS:
             clean_descriptor, clean_name = tempfile.mkstemp(prefix=f".view-{view.rank:02d}-clean.", suffix=".jpg", dir=report_dir)
             annotated_descriptor, annotated_name = tempfile.mkstemp(prefix=f".view-{view.rank:02d}-overlay.", suffix=".jpg", dir=report_dir)
-            os.close(clean_descriptor)
-            os.close(annotated_descriptor)
+            for descriptor in (clean_descriptor, annotated_descriptor):
+                publish_mode(descriptor)
+                os.close(descriptor)
             clean_temporary = Path(clean_name)
             annotated_temporary = Path(annotated_name)
             try:
@@ -192,7 +192,7 @@ def build_and_persist_report(
     expected_analysis_version: int,
     now: Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
-    _building_parts(building_id)
+    building_parts(building_id)
     dataset_dir = (data_root / dataset_id).resolve()
     if dataset_dir.parent != data_root.resolve() or not dataset_dir.is_dir():
         raise ValueError("invalid dataset directory")

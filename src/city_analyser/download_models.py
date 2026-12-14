@@ -9,8 +9,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .building_analysis import HIGH_ACCURACY_MODEL_ID
-
+from .semantic_segmentation import HIGH_ACCURACY_MODEL_ID
 
 SEGFORMER_CITYSCAPES = {f"b{index}": f"nvidia/segformer-b{index}-finetuned-cityscapes-1024-1024" for index in range(6)}
 MODEL_ALIASES = {**SEGFORMER_CITYSCAPES, "high": HIGH_ACCURACY_MODEL_ID}
@@ -28,10 +27,8 @@ def _weight_patterns(api: object, model_id: str, revision: str | None) -> list[s
 
 
 def download(model_ids: list[str], model_root: Path, revision: str | None) -> None:
-    try:
-        from huggingface_hub import HfApi, snapshot_download
-    except ImportError as error:
-        raise SystemExit("huggingface_hub is missing. Run uv sync, then retry.") from error
+    from huggingface_hub import HfApi, snapshot_download
+
     api = HfApi()
     for model_id in model_ids:
         print(f"Downloading {model_id}...", flush=True)
