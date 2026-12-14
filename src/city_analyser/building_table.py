@@ -3,8 +3,8 @@
 The analysis stores results per panorama; a consumer wants them per building.
 ``city-analyser-export`` reads every current analysis once and writes a
 building table (GeoJSON, CSV and, when ``pyarrow`` is installed, GeoParquet),
-a view table that says which panoramas back each row, a coverage report and an
-export manifest with hashes and versions. Coverage is reported against the
+a view table that says which panoramas back each row, a coverage report, a
+printable dataset report (``dataset_report``) and an export manifest with hashes and versions. Coverage is reported against the
 footprints within reach of the captured streets, so buildings nobody
 photographed are visible as a gap instead of silently missing.
 """
@@ -21,12 +21,24 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from shapely.geometry import shape
+
 from .analysis_cache import atomic_write_bytes, atomic_write_json
+from .attributes.card import building_card
+from .attributes.cli import attributes_path
 from .attributes.taxonomy import gem_taxonomy_string
-from .building_analysis import ANALYSIS_VERSION, analysis_configuration, analysis_paths, load_analysis
+from .building_analysis import (
+    ANALYSIS_VERSION,
+    analysis_configuration,
+    analysis_paths,
+    load_analysis,
+)
 from .building_index import build_building_index, index_path, load_building_index
 from .building_inspection.models import RANKING_FORMULA_VERSION
 from .building_inspection.ranking import view_score
+from .dataset_report import render_report, report_data
+from .datasets import dataset_manifest
+from .openquake_export import exposure_files
 from .run_ledger import RunLedger, file_signature, ledger_path, settings_fingerprint
 
 EXPORT_SCHEMA_VERSION = 1
@@ -124,8 +136,6 @@ def collect_buildings(
 
 def _centroid(geometry: Any) -> tuple[float | None, float | None]:
     try:
-        from shapely.geometry import shape
-
         point = shape(geometry).centroid
         return round(point.x, 7), round(point.y, 7)
     except Exception:  # noqa: BLE001 - a malformed footprint must not stop the export
@@ -266,7 +276,6 @@ def _write_parquet(path: Path, rows: list[dict[str, Any]], columns: tuple[str, .
         import pyarrow.parquet as pq
     except ImportError:
         return False
-    from shapely.geometry import shape
 
     table = pa.table({**{key: [row.get(key) for row in rows] for key in columns}, "geometry": [shape(row["_geometry"]).wkb for row in rows]})
     geo = {"version": "1.0.0", "primary_column": "geometry", "columns": {"geometry": {"encoding": "WKB", "geometry_types": ["Polygon", "MultiPolygon"]}}}
@@ -278,12 +287,14 @@ def _write_parquet(path: Path, rows: list[dict[str, Any]], columns: tuple[str, .
 
 def export_buildings(
     data_root: Path, dataset_id: str, *, provider: str | None = None, min_observed_fraction: float = DEFAULT_MIN_OBSERVED_FRACTION,
-    verify: bool = False, use_index: bool = True, output_dir: Path | None = None,
+    verify: bool = False, use_index: bool = True, output_dir: Path | None = None, openquake: bool = False,
+    openquake_taxonomy: str = "distribution", replacement_cost_per_m2: float | None = None, currency: str = "EUR", report: bool = True,
 ) -> dict[str, Any]:
-    from .attributes.card import building_card
-    from .attributes.cli import attributes_path
-    from .local_viewer import dataset_manifest
-
+    """Write the building and view tables, the coverage report, a printable dataset report (``report.html``, see
+    ``dataset_report``) and, with ``openquake``, an OpenQuake exposure model (``openquake/``, see ``openquake_export``)
+    whose taxonomy comes from ``provider``."""
+    if openquake and not provider:
+        raise ValueError("an OpenQuake exposure needs the attributes of a --provider (merged takes what the viewer card shows)")
     dataset_dir = (data_root / dataset_id).resolve()
     images = [image for image in dataset_manifest(data_root, dataset_id)["images"] if isinstance(image, dict) and image.get("local_file")]
     analyses, panorama_counts = _current_analyses(data_root, dataset_id, images, verify)
@@ -298,6 +309,7 @@ def export_buildings(
             except (OSError, json.JSONDecodeError):
                 payload = None
         row.update(attribute_columns(payload, provider))
+        row["_payload"] = payload
     index = None
     if use_index:
         index = load_building_index(data_root, dataset_id, images)
@@ -313,22 +325,36 @@ def export_buildings(
         "building_views.csv": _csv_bytes(VIEW_COLUMNS, [{"building_id": row["building_id"], **view} for row in rows for view in row["_views"]]),
         "coverage.json": (json.dumps(coverage, indent=2) + "\n").encode("utf-8"),
     }
+    generated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if report:
+        page = render_report(report_data(data_root, dataset_id, rows, coverage, images, analyses, generated_at))
+        files["report.html"] = page.encode("utf-8")
     for name, content in files.items():
         atomic_write_bytes(output / name, content)
+    exposure_summary = None
+    if openquake:
+        exposure, exposure_summary = exposure_files(
+            rows, dataset_id, str(provider), mode=openquake_taxonomy, replacement_cost_per_m2=replacement_cost_per_m2, currency=currency,
+        )
+        for name, content in exposure.items():
+            atomic_write_bytes(output / "openquake" / name, content)
+            files[f"openquake/{name}"] = content
     written = list(files)
     if _write_parquet(output / "buildings.parquet", rows, columns):
         written.append("buildings.parquet")
     manifest = {
-        "schema_version": EXPORT_SCHEMA_VERSION, "dataset": dataset_id, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "schema_version": EXPORT_SCHEMA_VERSION, "dataset": dataset_id, "generated_at": generated_at,
         "buildings": len(rows), "attributes_provider": provider,
         "versions": {"analysis": ANALYSIS_VERSION, "ranking_formula": RANKING_FORMULA_VERSION},
         "inputs_sha256": hashlib.sha256("\n".join(sorted(f"{image['id']}:{digest}" for image, _, digest in analyses)).encode("ascii")).hexdigest(),
         "files": {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in written},
         "usable_view_threshold": {"min_observed_fraction": min_observed_fraction, "excludes_flagged_quality": True},
         "attribution": ATTRIBUTION,
+        **({"openquake_exposure": exposure_summary} if exposure_summary is not None else {}),
     }
     atomic_write_json(output / "export-manifest.json", manifest)
-    return {"output": str(output), "files": written + ["export-manifest.json"], "buildings": len(rows), "coverage": coverage}
+    return {"output": str(output), "files": written + ["export-manifest.json"], "buildings": len(rows), "coverage": coverage,
+            **({"openquake_exposure": exposure_summary} if exposure_summary is not None else {})}
 
 
 def main() -> None:
@@ -340,11 +366,19 @@ def main() -> None:
     parser.add_argument("--min-observed-fraction", type=float, default=DEFAULT_MIN_OBSERVED_FRACTION, help="share of the panorama a building must fill for a view to count as usable (default: %(default)s)")
     parser.add_argument("--verify", action="store_true", help="validate every analysis from its artifacts instead of trusting the run ledger (hashes files; slow on big datasets)")
     parser.add_argument("--no-index", action="store_true", help="skip the footprint index; coverage is then reported only for matched buildings")
+    parser.add_argument("--openquake", action="store_true", help="also write an OpenQuake exposure model (openquake/exposure_model.xml and exposure_assets.csv) with GEM v3 taxonomies from --provider")
+    parser.add_argument("--openquake-taxonomy", choices=("distribution", "top"), default="distribution",
+                        help="distribution: one asset per likely taxonomy, numbered by its share of the building (default); top: the most likely only")
+    parser.add_argument("--replacement-cost-per-m2", type=float, default=None, help="price assets as footprint area x storeys x this cost (structural, aggregated); buildings without a storey count are then left out")
+    parser.add_argument("--currency", default="EUR", help="unit of --replacement-cost-per-m2 (default: %(default)s)")
+    parser.add_argument("--no-report", action="store_true", help="skip report.html, the printable page of coverage, structure, review status and model accuracy")
     args = parser.parse_args()
     try:
         result = export_buildings(
             args.data_root, args.dataset, provider=args.provider, min_observed_fraction=args.min_observed_fraction,
-            verify=args.verify, use_index=not args.no_index, output_dir=args.output,
+            verify=args.verify, use_index=not args.no_index, output_dir=args.output, openquake=args.openquake,
+            openquake_taxonomy=args.openquake_taxonomy, replacement_cost_per_m2=args.replacement_cost_per_m2, currency=args.currency,
+            report=not args.no_report,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -355,6 +389,10 @@ def main() -> None:
     print(f"footprints: {footprints}")
     if coverage["fractions"]:
         print(f"coverage: {coverage['fractions']}")
+    if "openquake_exposure" in result:
+        exposure = result["openquake_exposure"]
+        print(f"OpenQuake exposure: {exposure['assets']} assets for {exposure['buildings']} buildings ({exposure['split_buildings']} split by taxonomy, "
+              f"{exposure['unknown_structure']} with unknown structure, {exposure['without_storeys_or_area']} left out without storeys or area)")
     if "buildings.parquet" not in result["files"]:
         print("GeoParquet skipped: install pyarrow (uv sync --extra parquet) to write it.")
 

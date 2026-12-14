@@ -8,7 +8,11 @@ from unittest.mock import patch
 from city_analyser import building_table
 from city_analyser.attributes.cli import attributes_path
 from city_analyser.attributes.prior import osm_prior
-from city_analyser.building_table import association_status, attribute_columns, export_buildings
+from city_analyser.building_table import (
+    association_status,
+    attribute_columns,
+    export_buildings,
+)
 from tests.test_building_inspection import BuildingFixture
 
 INDEX = {"nearby_buildings": ["way/42", "way/43", "way/44", "way/45"], "buildings": {"way/42": [], "way/43": []}}
@@ -45,7 +49,7 @@ class ExportTests(BuildingFixture, unittest.TestCase):
         self.assertEqual(manifest["buildings"], 1)
         self.assertIn("ODbL", manifest["attribution"])
         self.assertEqual(len(manifest["inputs_sha256"]), 64)
-        self.assertEqual(set(manifest["files"]), {"buildings.geojson", "buildings.csv", "building_views.csv", "coverage.json"} | ({"buildings.parquet"} if "buildings.parquet" in manifest["files"] else set()))
+        self.assertEqual(set(manifest["files"]), {"buildings.geojson", "buildings.csv", "building_views.csv", "coverage.json", "report.html"} | ({"buildings.parquet"} if "buildings.parquet" in manifest["files"] else set()))
 
     def test_unusable_views_make_the_building_weak(self):
         views = [{"image_id": "1", "usable": False}, {"image_id": "2", "usable": False}]
