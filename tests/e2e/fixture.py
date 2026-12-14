@@ -9,9 +9,12 @@ detected building with no footprint.
 
 from __future__ import annotations
 
+import atexit
 import json
 import math
 import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -19,7 +22,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from city_analyser import building_analysis
+from city_analyser import building_analysis, osm_footprints, wall_rendering
 
 DATASET = "sample"
 # A synthetic street running east, away from any real coordinates that matter.
@@ -53,7 +56,7 @@ def osm_features() -> list[dict[str, Any]]:
             "type": "way", "id": identifier, "tags": tags, "version": version, "timestamp": "2025-01-01T00:00:00Z",
             "changeset": 1, "geometry": [{"lon": x, "lat": y} for x, y in corners],
         }
-        features.append(building_analysis._feature_from_osm(element))
+        features.append(osm_footprints._feature_from_osm(element))
     return features
 
 
@@ -77,16 +80,16 @@ def _write_osm_cache(root: Path, features: list[dict[str, Any]]) -> None:
     cells = set()
     for _, east, _ in CAMERAS:
         longitude, latitude = lon_lat(east, 0)
-        cells.add((math.floor(round(latitude, 4) / building_analysis.OSM_CELL_DEGREES), math.floor(round(longitude, 4) / building_analysis.OSM_CELL_DEGREES)))
+        cells.add((math.floor(round(latitude, 4) / osm_footprints.OSM_CELL_DEGREES), math.floor(round(longitude, 4) / osm_footprints.OSM_CELL_DEGREES)))
     for latitude_cell, longitude_cell in cells:
-        payload = {"version": building_analysis.OSM_CACHE_VERSION, "features": features}
+        payload = {"version": osm_footprints.OSM_CACHE_VERSION, "features": features}
         (directory / f"{latitude_cell}_{longitude_cell}.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
 def _model_outputs(features: list[dict[str, Any]], east: float, heading: float) -> tuple[Any, Any, Any]:
     """Building confidence and an instance map that agree with the projected footprints."""
     longitude, latitude = lon_lat(east, 0)
-    owners, _, candidates, _ = building_analysis._render_facade_owners(features, latitude, longitude, heading, WIDTH, HEIGHT)
+    owners, _, candidates, _ = wall_rendering.render_facade_owners(features, latitude, longitude, heading, WIDTH, HEIGHT)
     building = np.where(owners > 0, 230, 0).astype(np.uint8)
     instances = np.zeros((HEIGHT, WIDTH), dtype=np.uint16)
     label = 0
@@ -125,8 +128,23 @@ def _panorama(instances: Any) -> Any:
     return image
 
 
+_template: list[Path] = []
+
+
 def create_workspace(root: Path) -> dict[str, Any]:
-    """Write the dataset and analyze it with the real pipeline. Returns the environment it needs."""
+    """Write the dataset, analyzed with the real pipeline, under ``root``. Returns the environment it needs.
+
+    The pipeline runs once per process; later workspaces are copies (the workspace holds no absolute paths)."""
+    if not _template:
+        template = Path(tempfile.mkdtemp(prefix="city-analyser-fixture-"))
+        atexit.register(shutil.rmtree, template, True)
+        _build_workspace(template)
+        _template.append(template)
+    shutil.copytree(_template[0], root, dirs_exist_ok=True)
+    return _environment(root)
+
+
+def _build_workspace(root: Path) -> dict[str, Any]:
     environment = _environment(root)
     features = osm_features()
     _write_osm_cache(root, features)
@@ -160,9 +178,9 @@ def create_workspace(root: Path) -> dict[str, Any]:
         ]
 
     # The model stages are replaced, so PyTorch is never needed (the browser tests run without it).
-    with patch.dict(os.environ, environment), patch.object(building_analysis, "_semantic_confidences", semantic), \
+    with patch.dict(os.environ, environment), patch.object(building_analysis, "semantic_confidences", semantic), \
             patch.object(building_analysis, "segment_instances", instances), \
-            patch.object(building_analysis, "_require_ml_dependencies", lambda: (np, None, None, None)), \
+            patch.object(building_analysis, "require_torch", lambda: None), \
             patch.object(building_analysis, "inference_device", lambda torch: "cpu"):
         for image in images:
             current["id"] = image["id"]

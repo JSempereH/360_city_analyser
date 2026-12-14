@@ -180,9 +180,29 @@ export function reviewFormValues(card) {
   };
 }
 
-/** "Reviewed by Ana on 2026-10-16: thick walls", or "" without a review. */
+function decisionText(decision) {
+  return `${decision.evaluation ? "Ground truth label" : "Reviewed"} by ${decision.reviewer} on ${String(decision.reviewed_at || "").slice(0, 10)}`;
+}
+
+/**
+ * "Reviewed by Ana on 2026-10-16: thick walls", or "" without a review. A review that kept attributes
+ * decided earlier names each decision and its attributes: "Ground truth label by Ana on 2026-10-16
+ * (material, lateral system) · Reviewed by Luis on 2026-10-17 (floors)".
+ */
 export function reviewStatus(card) {
   const review = card?.review;
   if (!review) return "";
-  return `${review.evaluation ? "Ground truth label" : "Reviewed"} by ${review.reviewer} on ${String(review.reviewed_at || "").slice(0, 10)}${review.note ? `: ${review.note}` : ""}`;
+  const decisions = [];
+  for (const [attribute, label] of CARD_ATTRIBUTES) {
+    const decision = review.attributes?.[attribute];
+    if (!decision) continue;
+    const text = decisionText(decision);
+    const same = decisions.find((item) => item.text === text && item.note === (decision.note || ""));
+    if (same) same.labels.push(label.toLowerCase());
+    else decisions.push({ text, note: decision.note || "", labels: [label.toLowerCase()] });
+  }
+  if (!decisions.length) return `${decisionText(review)}${review.note ? `: ${review.note}` : ""}`;
+  return decisions
+    .map((item) => `${item.text}${decisions.length > 1 ? ` (${item.labels.join(", ")})` : ""}${item.note ? `: ${item.note}` : ""}`)
+    .join(" · ");
 }

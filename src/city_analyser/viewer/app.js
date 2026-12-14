@@ -153,6 +153,10 @@ const elements = {
 };
 
 const PANEL_TABS = ["building", "review", "assistant", "jobs"];
+// Blind labeling (?blind=1): an engineer labels the evaluation set without seeing any answer. The card shows the
+// crops but no model, OSM or reviewer values (attributes.card.blind_card), and the map colors, the assistant and
+// the presentation, which would show them, are off. Every review saved here is a ground truth label.
+const BLIND = new URLSearchParams(window.location.search).get("blind") === "1";
 const PREFERENCES_KEY = "viewer-preferences";
 
 // Per-viewer conveniences: theme, panel state, open tab and map visibility.
@@ -394,8 +398,8 @@ function formatDate(value) {
 const PRESENTATION_OPTIONS = ["speed", "min-score", "then", "live"];
 // Evaluation mode (?references=1): the card shows reference data (the cadastre) next to the answers. The analysis
 // never uses it, and a city without a cadastre must look the same, so it is off unless asked for.
-const SHOW_REFERENCES = new URLSearchParams(window.location.search).get("references") === "1";
-const REFERENCES_QUERY = SHOW_REFERENCES ? "?references=1" : "";
+const SHOW_REFERENCES = !BLIND && new URLSearchParams(window.location.search).get("references") === "1";
+const CARD_QUERY = BLIND ? "?blind=1" : SHOW_REFERENCES ? "?references=1" : "";
 const presentationParameters = new URLSearchParams(
   [...new URLSearchParams(window.location.search)].filter(([name]) => PRESENTATION_OPTIONS.includes(name)),
 );
@@ -415,7 +419,8 @@ function syncViewerUrl() {
   // A reload during a presentation resumes it, with the same options.
   const options = presentationParameters.toString();
   const presenting = presentation ? `${search ? "&" : "?"}present=1${options ? `&${options}` : ""}` : "";
-  const evaluation = SHOW_REFERENCES ? `${search || presenting ? "&" : "?"}references=1` : "";
+  const mode = BLIND ? "blind=1" : SHOW_REFERENCES ? "references=1" : "";
+  const evaluation = mode ? `${search || presenting ? "&" : "?"}${mode}` : "";
   window.history.replaceState(null, "", `${window.location.pathname}${search}${presenting}${evaluation}`);
 }
 
@@ -727,7 +732,7 @@ function logMessage(message) {
 const trackedJobs = new Map();
 
 // Jobs started from this page, polled until they finish, listed in the Jobs tab.
-const FINISHED_JOB_STATUSES = new Set(["complete", "failed", "cancelled"]);
+const FINISHED_JOB_STATUSES = new Set(["complete", "failed", "canceled"]);
 
 function trackJob(job, label, onFinished = null) {
   if (!job?.id || trackedJobs.has(job.id)) return;
@@ -780,7 +785,7 @@ function renderJobs() {
       progress.setAttribute("aria-label", `${job.label}: ${progress.value} of ${job.total}`);
       item.append(progress);
     }
-    if (job.cancellable && !FINISHED_JOB_STATUSES.has(job.status)) {
+    if (job.cancelable && !FINISHED_JOB_STATUSES.has(job.status)) {
       const cancel = document.createElement("button");
       cancel.type = "button";
       cancel.textContent = "Cancel";
@@ -797,6 +802,7 @@ function renderJobs() {
 }
 
 function setPanelTab(name, focusTab = false) {
+  if (BLIND && name === "assistant") name = "building";
   savePreference("tab", name);
   PANEL_TABS.forEach((tab) => {
     const selected = tab === name;
@@ -1405,7 +1411,21 @@ function updateSceneNavigation() {
     button.setAttribute("aria-label", `Move to nearby panorama ${target.index + 1}, ${Math.round(target.distance)} meters away`);
     button.title = `Panorama ${target.index + 1} · ${Math.round(target.distance)} m`;
   });
+  hideSceneNavigationUnderCard();
   elements.sceneNavigation.hidden = visibleTargets.length === 0;
+}
+
+// The points are drawn on the ground, where the building card sits on a phone: one under the card could not be
+// tapped and would show only in part, so it is left out until the card closes or the view turns.
+function hideSceneNavigationUnderCard() {
+  const card = elements.buildingCard.hidden ? null : elements.buildingCard.getBoundingClientRect();
+  const area = elements.sceneNavigation.getBoundingClientRect();
+  sceneNavigationControls.forEach((button) => {
+    const x = area.left + area.width * parseFloat(button.style.getPropertyValue("--scene-point-left")) / 100;
+    const y = area.top + area.height * parseFloat(button.style.getPropertyValue("--scene-point-top")) / 100;
+    const radius = parseFloat(button.style.getPropertyValue("--scene-point-size")) / 2;
+    button.hidden = Boolean(card) && x + radius > card.left && x - radius < card.right && y + radius > card.top && y - radius < card.bottom;
+  });
 }
 
 function moveToNearbyPanorama(target) {
@@ -1608,6 +1628,7 @@ async function loadBuildingFootprints(coordinates) {
 }
 
 function attributeColorMode() {
+  if (BLIND) return "none";
   // The presentation colors by structure without changing the viewer's saved choice.
   if (presentationRevealed) return presentationColorMode;
   const mode = preferences().attributeColors;
@@ -1684,6 +1705,8 @@ function renderMapLegend() {
 
 async function loadAttributeSummary() {
   window.clearTimeout(attributeSummaryTimer);
+  // The summary holds every building's answers (map colors, the structure queue): none of it in blind mode.
+  if (BLIND) return;
   const requestId = ++attributeSummaryRequest;
   const requestedDataset = datasetId;
   if (!requestedDataset) return;
@@ -2011,7 +2034,7 @@ function startPresentationMode() {
       return attributeSummary;
     },
     fetchCard: async (osmId) => {
-      const response = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/building-attributes/${osmId}${REFERENCES_QUERY}`);
+      const response = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/building-attributes/${osmId}${CARD_QUERY}`);
       return response.ok ? response.json() : null;
     },
     // Live when a model is configured (unless the URL says live=0): the model analyzes each building now.
@@ -2316,7 +2339,7 @@ function fillBuildingCard(card) {
   elements.buildingCardReviewStatus.textContent = status;
   elements.buildingCardReviewStatus.hidden = !status;
   elements.buildingCardReview.hidden = false;
-  elements.buildingCardReview.textContent = card.review ? "Change review" : "Review";
+  elements.buildingCardReview.textContent = card.blind ? "Label" : card.review ? "Change review" : "Review";
   if (pendingReviewForm === card.building) {
     pendingReviewForm = null;
     window.setTimeout(openReviewForm, 0);
@@ -2350,7 +2373,8 @@ function fillBuildingCard(card) {
   const setAside = setAsideNote(card);
   elements.buildingCardSetAside.textContent = setAside || "";
   elements.buildingCardSetAside.hidden = !setAside;
-  elements.buildingCardMessage.textContent = card.no_clean_view || rows.some((row) => row.value !== "Not surveyed") ? "" : "No attribute could be determined for this building.";
+  elements.buildingCardMessage.textContent = card.blind ? "Blind labeling: the answers are hidden. Label what the views show."
+    : card.no_clean_view || rows.some((row) => row.value !== "Not surveyed") ? "" : "No attribute could be determined for this building.";
 }
 
 // Attribute rows, each with the cadastre's value next to it (marked when they disagree), then the cadastre's parcel.
@@ -2422,7 +2446,7 @@ async function renderBuildingCard() {
     elements.buildingCardWhy.open = false;
   }
   try {
-    const response = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/building-attributes/${osmId}${REFERENCES_QUERY}`);
+    const response = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/building-attributes/${osmId}${CARD_QUERY}`);
     if (requestId !== buildingCardRequest) return;
     renderedBuildingCard = key;
     if (response.status === 404) {
@@ -2462,6 +2486,11 @@ function fillSelect(select, options, value) {
   select.value = value;
 }
 
+// On a phone the review form is a sheet over the page, like the details drawer (style.css).
+function markReviewSheet() {
+  elements.buildingCard.toggleAttribute("data-overlay", PHONE_QUERY.matches && elements.buildingCard.classList.contains("is-reviewing"));
+}
+
 function openReviewForm() {
   if (!currentBuildingCard) return;
   const values = reviewFormValues(currentBuildingCard);
@@ -2472,13 +2501,18 @@ function openReviewForm() {
   fillSelect(elements.reviewSurfaceMaterial, options.surface_material, values.surface_material);
   elements.reviewFloors.value = values.floors;
   elements.reviewConstructionYear.value = values.construction_year;
-  elements.reviewEvaluation.checked = Boolean(currentBuildingCard.review?.evaluation);
+  // Ground truth labels are made blind only: a label made after seeing an answer tends to agree with it.
+  elements.reviewEvaluation.checked = BLIND;
+  elements.reviewEvaluation.closest("label").hidden = !BLIND;
   // The earlier note stays visible in the status line; a new decision gets its own.
   elements.reviewNote.value = "";
-  elements.buildingCardReviewMessage.textContent = "Starts from what the card shows; change what the imagery contradicts.";
+  elements.buildingCardReviewMessage.textContent = BLIND
+    ? "Blind label, kept as ground truth. Leave a field empty when the imagery cannot tell."
+    : "Starts from what the card shows; change what the imagery contradicts.";
   elements.buildingCardReviewWithdraw.hidden = !currentBuildingCard.review;
   elements.buildingCardReviewForm.hidden = false;
   elements.buildingCard.classList.add("is-reviewing");
+  markReviewSheet();
   elements.buildingCardAttributes.hidden = true;
   elements.buildingCardReview.hidden = true;
   setBuildingCardVisible(true);
@@ -2488,6 +2522,7 @@ function openReviewForm() {
 function closeReviewForm() {
   elements.buildingCardReviewForm.hidden = true;
   elements.buildingCard.classList.remove("is-reviewing");
+  markReviewSheet();
   elements.buildingCardAttributes.hidden = false;
   if (currentBuildingCard) elements.buildingCardReview.hidden = false;
 }
@@ -2499,7 +2534,7 @@ async function sendAttributeReview(body, osmId = selectedBuildingId) {
     elements.buildingCardReviewMessage.textContent = "Enter your name in the Review tab first; it is recorded with the review.";
     return null;
   }
-  const card = await footprintRequest(`/api/datasets/${encodeURIComponent(datasetId)}/building-attributes/${osmId}${REFERENCES_QUERY}`, { ...body, reviewer });
+  const card = await footprintRequest(`/api/datasets/${encodeURIComponent(datasetId)}/building-attributes/${osmId}${CARD_QUERY}`, { ...body, reviewer });
   if (selectedBuildingId === osmId) {
     closeReviewForm();
     fillBuildingCard(card);
@@ -2521,8 +2556,8 @@ async function submitAttributeReview(event) {
     construction_year: number(elements.reviewConstructionYear),
   };
   try {
-    const card = await sendAttributeReview({ action: "review", values, note: elements.reviewNote.value, evaluation: elements.reviewEvaluation.checked });
-    if (card) showBuildingStatus(`Review saved: ${card.gem.string}`);
+    const card = await sendAttributeReview({ action: "review", values, note: elements.reviewNote.value, evaluation: BLIND });
+    if (card) showBuildingStatus(card.blind ? "Label saved" : `Review saved: ${card.gem.string}`);
   } catch (error) {
     elements.buildingCardReviewMessage.textContent = `Review not saved: ${error.message}`;
   }
@@ -3516,14 +3551,14 @@ function bindInteraction() {
     render();
     scheduleViewIndicator();
   });
-  const endPointer = (event, cancelled = false) => {
+  const endPointer = (event, canceled = false) => {
     touches.delete(event.pointerId);
     if (touches.size < 2) pinch = null;
     if (!pointer || event.pointerId !== pointer.id) return;
     const clicked = !pointer.moved;
     pointer = null;
     elements.canvas.classList.remove("dragging");
-    if (clicked && !cancelled) pickBuildingAt(event);
+    if (clicked && !canceled) pickBuildingAt(event);
   };
   elements.canvas.addEventListener("pointerup", endPointer);
   elements.canvas.addEventListener("pointercancel", (event) => endPointer(event, true));
@@ -3598,14 +3633,16 @@ function bindInteraction() {
   elements.panelToggleButton.addEventListener("click", () => setSidePanelVisible(elements.sidePanel.hidden));
   elements.focusButton.addEventListener("click", () => setFocus(!isFocused()));
   elements.panelCloseButton.addEventListener("click", () => setSidePanelVisible(false));
-  elements.tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => setPanelTab(PANEL_TABS[index]));
+  elements.tabs.forEach((tab) => {
+    const name = tab.id.replace(/^tab-/, "");
+    tab.addEventListener("click", () => setPanelTab(name));
     tab.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
       event.preventDefault();
       event.stopPropagation();
       const step = event.key === "ArrowRight" ? 1 : -1;
-      setPanelTab(PANEL_TABS[(index + step + PANEL_TABS.length) % PANEL_TABS.length], true);
+      const shown = PANEL_TABS.filter((other) => !document.querySelector(`#tab-${other}`).hidden);
+      setPanelTab(shown[(shown.indexOf(name) + step + shown.length) % shown.length], true);
     });
   });
   elements.layerInputs.forEach((input) => input.addEventListener("change", () => setLayer(input.dataset.layer, input.checked)));
@@ -3681,10 +3718,19 @@ function bindInteraction() {
 
 async function start() {
   // Read before loading: loading a dataset rewrites the URL.
-  const presentRequested = new URLSearchParams(window.location.search).get("present") === "1";
+  const presentRequested = !BLIND && new URLSearchParams(window.location.search).get("present") === "1";
   try {
     initializeRenderer();
     bindInteraction();
+    // A rotated phone or a resized window turns the review sheet into a card and back.
+    PHONE_QUERY.addEventListener("change", markReviewSheet);
+    // The card covers the ground where the navigation points are drawn: recheck them whenever it moves or resizes.
+    new ResizeObserver(scheduleViewIndicator).observe(elements.buildingCard);
+    if (BLIND) {
+      // What would show an answer: the presentation, the assistant and the map colors.
+      for (const element of [elements.presentationButton, document.querySelector("#tab-assistant"), elements.attributeColorSelect.closest("fieldset")]) element.hidden = true;
+      document.title = `Blind labeling · ${document.title}`;
+    }
     const saved = preferences();
     applyTheme(saved.theme);
     setSidePanelVisible(!OVERLAY_PANEL_QUERY.matches && saved.panel !== false, false);

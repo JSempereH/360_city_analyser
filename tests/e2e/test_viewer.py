@@ -44,6 +44,34 @@ OVERLAY_PIXELS = """() => {
 }"""
 
 
+
+
+# Records, as they happen, the first saved building record (with the GEM string and the notes header shown with it)
+# and the end of the first walk (the closing summary, with the side panel and summary view at that moment).
+PRESENTATION_MOMENTS = """
+window.presentationMoments = {};
+new MutationObserver(() => {
+  const moments = window.presentationMoments;
+  const save = document.querySelector(".presentation-save.saved, .presentation-save.flagged");
+  if (save && !moments.saved) {
+    moments.saved = {
+      gem: save.closest(".presentation-decision")?.querySelector(".presentation-gem")?.textContent || "",
+      header: document.querySelector(".presentation-thinking-header")?.textContent || "",
+    };
+  }
+  const panel = document.querySelector(".presentation-panel");
+  if (panel && !moments.restart && panel.textContent.includes("Starting the walk again")) {
+    const building = document.querySelector("#panel-building");
+    moments.restart = {
+      panel: panel.textContent,
+      buildingPanelShown: Boolean(building && building.getClientRects().length && getComputedStyle(building).visibility !== "hidden"),
+      summaryView: Boolean(document.querySelector(".app-shell.presenting-summary")),
+    };
+  }
+}).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class"] });
+"""
+
+
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed; run make e2e")
 class ViewerTests(unittest.TestCase):
     @classmethod
@@ -116,7 +144,7 @@ class ViewerTests(unittest.TestCase):
 
         for _ in range(300):
             job = self.api(f"/api/jobs/{job_id}")
-            if job["status"] in {"complete", "failed", "cancelled"}:
+            if job["status"] in {"complete", "failed", "canceled"}:
                 return job
             time.sleep(0.1)
         self.fail(f"job {job_id} did not finish")
@@ -134,6 +162,35 @@ class ViewerTests(unittest.TestCase):
         failures = {f"{result['viewport']} {result['state']}": viewer_check.problems(result) for result in results if viewer_check.problems(result)}
         self.assertEqual(failures, {})
         self.assertGreater(len(results), 30)
+
+    def test_card_and_review_form_layout_with_surveyed_attributes(self) -> None:
+        # The layout walk above runs on a workspace without attributes, where the card has no review form.
+        from city_analyser.attributes.vlm import VLMProvider
+        from city_analyser.survey import run_survey
+
+        answer = json.dumps({"floors": 3, "gem_material": "CR", "gem_llrs": "LFINF", "observations": "Slab edges at every storey."})
+        run_survey(self.root / "data", self.root / "models", DATASET, provider_factory=lambda: VLMProvider(lambda images, prompt: answer, "vlm:e2e"), tile_m=20, log=lambda _: None)
+        output = Path(os.environ.get("VIEWER_E2E_SCREENSHOTS") or self.root / "layout")
+        output.mkdir(parents=True, exist_ok=True)
+        failures = {}
+        for viewport in ("desktop", "tablet", "phone"):
+            for mode in ("", "&blind=1"):
+                width, height = viewer_check.VIEWPORTS[viewport]
+                page = self.new_page(width, height)
+                checker = viewer_check.Checker(page, output, f"{viewport}{mode.replace('&blind=1', '-blind')}", 0)
+                self.open_viewer(page, query=f"&building=way%2F104{mode}")
+                page.wait_for_function("!document.querySelector('#building-card-review').hidden", timeout=20_000)
+                # A details drawer (narrow screens) lies over the card, so it is closed first, as a person would.
+                if page.locator("#panel-close-button").is_visible():
+                    page.click("#panel-close-button")
+                page.wait_for_timeout(300)
+                checker.check("building card")
+                page.click("#building-card-review")
+                page.wait_for_timeout(300)
+                checker.check("review form")
+                failures.update({f"{viewport}{mode} {result['state']}": viewer_check.problems(result) for result in checker.results if viewer_check.problems(result)})
+                self.assertEqual(self.page_errors, [])
+        self.assertEqual(failures, {})
 
     def test_review_queue_opens_and_accepts_a_proposal_from_the_keyboard(self) -> None:
         self.propose_shift("way/102")
@@ -280,11 +337,41 @@ class ViewerTests(unittest.TestCase):
         review = json.loads((self.root / "data" / DATASET / "attributes" / "way" / "104" / "attributes-human-review.json").read_text())
         self.assertEqual((review["run"]["reviewer"], review["predictions"]["gem_material"]["score_kind"]), ("E2E reviewer", "review"))
 
+    def test_blind_labeling_hides_every_answer_and_saves_ground_truth(self) -> None:
+        from city_analyser.attributes.vlm import VLMProvider
+        from city_analyser.survey import run_survey
+
+        answer = json.dumps({"floors": 3, "gem_material": "CR", "gem_llrs": "LFINF", "observations": "Slab edges at every storey."})
+        run_survey(self.root / "data", self.root / "models", DATASET, provider_factory=lambda: VLMProvider(lambda images, prompt: answer, "vlm:e2e"), tile_m=20, log=lambda _: None)
+        page = self.new_page()
+        self.open_viewer(page, query="&building=way%2F104&blind=1")
+        page.wait_for_function("!document.querySelector('#building-card-review').hidden", timeout=20_000)
+        card = page.inner_text("#building-card")  # what is rendered: the closed form's labels are not
+        self.assertIn("Blind labeling", card)
+        for shown in ("Concrete", "CR", "Infilled", "Slab edges", "GEM"):
+            self.assertNotIn(shown, card)
+        for control in ("#presentation-button", "#tab-assistant", "#attribute-color-select"):
+            self.assertFalse(page.locator(control).is_visible(), control)
+        self.assertIn("blind=1", page.url)  # kept when the URL is rewritten
+        page.click("#building-card-review")
+        self.assertEqual([page.input_value(field) for field in ("#review-gem-material", "#review-gem-llrs", "#review-floors")], ["", "", ""])
+        self.assertTrue(page.is_checked("#review-evaluation"))
+        page.select_option("#review-gem-material", "MUR")
+        page.fill("#review-floors", "4")
+        page.click("#building-card-review-form button[type=submit]")
+        page.wait_for_function("document.querySelector('#building-card-review-status').textContent.includes('Ground truth label by E2E reviewer')", timeout=20_000)
+        self.assertNotIn("MUR", page.inner_text("#building-card"))  # still blind after saving
+        review = json.loads((self.root / "data" / DATASET / "attributes" / "way" / "104" / "attributes-human-review.json").read_text())
+        self.assertEqual({name: item["evaluation"] for name, item in review["run"]["attributes"].items()}, dict.fromkeys(review["predictions"], True))
+
     def test_presentation_mode_surveys_by_itself_and_exits_cleanly(self) -> None:
         from city_analyser.demo import prepare_demo
 
         prepare_demo(self.root / "data", DATASET, log=lambda _: None)
         page = self.new_page()
+        # At speed 20 a saved record and the closing summary stay on screen for a fraction of a second, less than one
+        # frame of the software-rendered panorama, so polling can miss them. The page notes them as they happen.
+        page.add_init_script(PRESENTATION_MOMENTS)
         page.goto(f"{self.base}/viewer/?dataset={DATASET}&image={FIRST}&present=1&speed=20")
         # It opens by saying what the audience will see, phase by phase, as the HUD names them.
         page.wait_for_selector(".presentation-intro", timeout=60_000)
@@ -296,9 +383,10 @@ class ViewerTests(unittest.TestCase):
         self.assertTrue(page.locator(".sidebar").is_visible())
         self.assertEqual(page.get_attribute("#presentation-button", "aria-pressed"), "true")
         self.assertIn("Demo dataset", page.text_content(".presentation-hud"))
-        page.wait_for_selector(".presentation-save.saved, .presentation-save.flagged", timeout=90_000)
-        self.assertRegex(page.text_content(".presentation-gem"), r"^(MUR|CR|S|MAT99)/")
-        self.assertIn("Thought for", page.text_content(".presentation-thinking-header"))
+        page.wait_for_function("window.presentationMoments.saved", timeout=90_000)
+        saved = page.evaluate("window.presentationMoments.saved")
+        self.assertRegex(saved["gem"], r"^(MUR|CR|S|MAT99)/")
+        self.assertIn("Thought for", saved["header"])
         # F gives the panorama the whole window and brings the columns back; H folds the notes, which keep filling.
         width = page.evaluate("document.querySelector('canvas').getBoundingClientRect().width")
         page.keyboard.press("f")
@@ -315,10 +403,11 @@ class ViewerTests(unittest.TestCase):
         self.assertIn("present=1", page.url)
         # The walk ends with what was found, the map colored by each attribute and the review queue, then the
         # panel is as it was.
-        page.wait_for_function("document.querySelector('.presentation-panel').textContent.includes('Starting the walk again')", timeout=180_000)
-        self.assertIn("described and saved", page.text_content(".presentation-panel"))
-        self.assertTrue(page.locator("#panel-building").is_visible())
-        self.assertFalse(page.locator(".app-shell.presenting-summary").count())
+        page.wait_for_function("window.presentationMoments.restart", timeout=180_000)
+        restart = page.evaluate("window.presentationMoments.restart")
+        self.assertIn("described and saved", restart["panel"])
+        self.assertTrue(restart["buildingPanelShown"])
+        self.assertFalse(restart["summaryView"])
         page.keyboard.press(" ")
         self.assertIn("paused", page.get_attribute(".presentation", "class"))
         page.keyboard.press("Escape")
@@ -373,10 +462,16 @@ class ViewerTests(unittest.TestCase):
         page.click("#building-card-review-form button[type=submit]")
         page.wait_for_function("document.querySelector('#building-card-review-status').textContent.includes('E2E reviewer')", timeout=20_000)
         self.assertIn("Office", page.text_content("#building-card-attributes"))
+        # At speed 20 a saved record stays on screen for under a second before the show moves to the next
+        # building, which a polling wait can miss; remember that it appeared instead.
+        page.add_init_script(
+            "new MutationObserver(() => { if (document.querySelector('.presentation-save.saved, .presentation-save.flagged')) window.__recordSaved = true; })"
+            ".observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });"
+        )
         page.goto(f"{self.base}/viewer/?dataset={DATASET}&image={FIRST}&present=1&speed=20")
         page.wait_for_function("document.querySelector('.presentation-badge')?.textContent.startsWith('Live')", timeout=60_000)
         page.wait_for_function(f"document.querySelector('.presentation-thinking-body')?.textContent.includes({json.dumps(NOTES[:30])})", timeout=90_000)
-        page.wait_for_selector(".presentation-save.saved, .presentation-save.flagged", timeout=120_000)
+        page.wait_for_function("window.__recordSaved === true", timeout=120_000)
         self.assertTrue(any(request["body"].get("stream") for request in model.requests))
 
     def test_layers_projection_and_undo(self) -> None:

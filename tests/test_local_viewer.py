@@ -7,7 +7,18 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 
-from city_analyser.local_viewer import BUILDING_REPORT_ROUTE, MAX_MAPILLARY_SEARCH_PAGES, ViewerServer, delete_dataset, dataset_manifest, dataset_summaries, download_mapillary_panoramas, parse_mapillary_bbox, parse_mapillary_download, search_mapillary_panoramas
+from city_analyser.datasets import dataset_manifest
+from city_analyser.local_viewer import (
+    BUILDING_REPORT_ROUTE,
+    MAX_MAPILLARY_SEARCH_PAGES,
+    ViewerServer,
+    dataset_summaries,
+    delete_dataset,
+    download_mapillary_panoramas,
+    parse_mapillary_bbox,
+    parse_mapillary_download,
+    search_mapillary_panoramas,
+)
 from city_analyser.mapillary_street_download import MAPILLARY_IMAGE_FIELDS
 
 
@@ -283,11 +294,11 @@ class BatchAnalysisJobTests(unittest.TestCase):
             server = self.make_server(Path(directory), [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)])
             job_id = server.start_batch_analysis("city", None, force=True)["job"]["id"]
             self.wait(server, job_id, {"running"})
-            cancelled = server.cancel_job(job_id)
+            canceled = server.cancel_job(job_id)
             release.set()
-            job = self.wait(server, job_id, {"cancelled", "complete", "failed"})
+            job = self.wait(server, job_id, {"canceled", "complete", "failed"})
 
-        self.assertIn("Cancelling", cancelled["message"])
-        self.assertEqual(job["status"], "cancelled")
+        self.assertIn("Canceling", canceled["message"])
+        self.assertEqual(job["status"], "canceled")
         self.assertEqual(analyzed, ["0"])
         self.assertIsNone(server.cancel_job("0" * 32))

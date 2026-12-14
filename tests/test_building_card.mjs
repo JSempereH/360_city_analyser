@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { attributeRows, gemRow, observationItems, referenceFor, referenceRow, sourceLabel, valueLabel } from "../src/city_analyser/viewer/building-card.mjs";
+import { attributeRows, gemRow, observationItems, referenceFor, referenceRow, reviewFormValues, reviewStatus, sourceLabel, valueLabel } from "../src/city_analyser/viewer/building-card.mjs";
 
 const card = {
   gem: { string: "CR/L99/HEX:5", complete: false, codes: { CR: "reinforced concrete", LFINF: "infilled frame", LDUAL: "dual frame-wall system" } },
@@ -69,3 +69,21 @@ test("a building only the cadastre knows still gets its rows", () => {
   assert.equal(referenceRow({ attributes: {} }), null);
 });
 
+
+test("the review status names who decided each attribute", () => {
+  const ana = { reviewer: "Ana", reviewed_at: "2026-10-16T10:00:00+00:00", evaluation: true, note: "" };
+  const ben = { reviewer: "Ben", reviewed_at: "2026-10-17T09:00:00+00:00", evaluation: false, note: "counted twice" };
+  assert.equal(reviewStatus({ review: { ...ben, attributes: { floors: ben } } }), "Reviewed by Ben on 2026-10-17: counted twice");
+  assert.equal(
+    reviewStatus({ review: { ...ben, attributes: { floors: ben, gem_material: ana, gem_llrs: ana } } }),
+    "Ground truth label by Ana on 2026-10-16 (material, lateral system) · Reviewed by Ben on 2026-10-17 (floors): counted twice",
+  );
+  assert.equal(reviewStatus({ review: null }), "");
+});
+
+test("a blind card starts the form empty and shows no row", () => {
+  const blind = { blind: true, gem: { string: null, codes: card.gem.codes }, attributes: {}, observations: [] };
+  assert.deepEqual(Object.values(reviewFormValues(blind)), ["", "", "", "", "", ""]);
+  assert.deepEqual(attributeRows(blind), []);
+  assert.equal(gemRow(blind), null);
+});

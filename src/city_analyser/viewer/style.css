@@ -961,7 +961,7 @@ kbd {
   accent-color: var(--accent);
 }
 
-.job-list li[data-status="cancelled"] {
+.job-list li[data-status="canceled"] {
   border-color: var(--border);
   opacity: 0.75;
 }
@@ -1450,7 +1450,11 @@ kbd {
 
 .building-card-review-form[hidden],
 .building-card-attributes[hidden],
-.building-card-review-status[hidden] {
+.building-card-review-status[hidden],
+.check[hidden],
+.play-button[hidden],
+.scene-navigation-point[hidden],
+.panel-tabs [role="tab"][hidden] {
   display: none;
 }
 

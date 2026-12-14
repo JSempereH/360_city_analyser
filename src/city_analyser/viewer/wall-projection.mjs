@@ -6,7 +6,7 @@
 // world direction is yawed back, pitched back and divided by depth.
 
 const EARTH_RADIUS_M = 6371008.8;
-// Matches building_analysis.CAMERA_HEIGHT_M, the height the analysis projects from.
+// Matches wall_rendering.CAMERA_HEIGHT_M, the height the analysis projects from.
 export const CAMERA_HEIGHT_M = 1.7;
 export const DEFAULT_WALL_HEIGHT_M = 10;
 const SAMPLES_PER_EDGE = 16;

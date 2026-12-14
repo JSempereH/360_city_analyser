@@ -11,25 +11,77 @@ import shutil
 import sys
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, cast
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .analysis_backend import analysis_backend_from_environment, analysis_backend_status, run_analysis
+from shapely.geometry import shape
+from shapely.ops import unary_union
+
+from .analysis_backend import (
+    analysis_backend_from_environment,
+    analysis_backend_status,
+    run_analysis,
+)
 from .analysis_cache import atomic_write_json
 from .attributes.assistant import Assistant, AssistantUnavailable
-from .attributes.card import building_card, references
+from .attributes.card import blind_card, building_card, references
 from .attributes.cli import model_settings_from_environment
 from .attributes.review import attribute_summary, attributes_signature, save_review
-from .building_analysis import ANALYSIS_VERSION, analysis_paths, building_mask, instance_overlay, load_analysis, nearby_buildings, osm_buildings, pick_building
-from .footprint_corrections import CorrectionError, all_records, load_record, propose, revert, review
-from .footprint_issues import affected_panoramas, analysis_status, building_views, footprint_issues
-from .building_inspection import BuildingEvidenceNotFound, build_and_persist_report, load_report, load_report_html
-from .mapillary_street_download import MAPILLARY_IMAGE_FIELDS, MAPILLARY_IMAGE_SIZES, available_image_url, download_image, fetch_image, fetch_images, image_record, load_dotenv, point_from_image, write_manifest
-from .multi_view_analysis import fuse_nearby_analyses, has_valid_heading, load_nearby_analysis, nearby_analysis_path, nearby_panoramas, panorama_coordinates
+from .building_analysis import (
+    ANALYSIS_VERSION,
+    analysis_paths,
+    building_mask,
+    instance_overlay,
+    load_analysis,
+    pick_building,
+)
+from .building_inspection import (
+    BuildingEvidenceNotFound,
+    build_and_persist_report,
+    load_report,
+    load_report_html,
+)
+from .datasets import DATASET_ID, dataset_manifest, load_manifest
+from .footprint_corrections import (
+    CorrectionError,
+    all_records,
+    load_record,
+    propose,
+    revert,
+    review,
+)
+from .footprint_issues import (
+    affected_panoramas,
+    analysis_status,
+    building_views,
+    footprint_issues,
+)
+from .mapillary_street_download import (
+    MAPILLARY_IMAGE_FIELDS,
+    MAPILLARY_IMAGE_SIZES,
+    available_image_url,
+    download_image,
+    fetch_image,
+    fetch_images,
+    image_record,
+    load_dotenv,
+    point_from_image,
+    write_manifest,
+)
+from .multi_view_analysis import (
+    fuse_nearby_analyses,
+    has_valid_heading,
+    load_nearby_analysis,
+    nearby_analysis_path,
+    nearby_panoramas,
+    panorama_coordinates,
+)
+from .osm_footprints import nearby_buildings, osm_buildings
 from .sfm_refinement import load_sfm_refinement, refine_nearby_poses, sfm_path
 from .tile_cache import TILE_PATH, tile
 
@@ -37,7 +89,6 @@ from .tile_cache import TILE_PATH, tile
 VIEWER_ROOT = Path(__file__).resolve().parent / "viewer"
 
 
-DATASET_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]*$")
 FOOTPRINT_CORRECTION_ROUTE = re.compile(r"/api/footprint-corrections/((?:node|way|relation)/[1-9][0-9]*)")
 BUILDING_VIEWS_ROUTE = re.compile(r"/api/datasets/([^/]+)/building-views/((?:node|way|relation)/[1-9][0-9]*(?:/part-[1-9][0-9]*)?)")
 BUILDING_ATTRIBUTES_ROUTE = re.compile(r"/api/datasets/([^/]+)/building-attributes/((?:node|way|relation)/[1-9][0-9]*(?:/part-[1-9][0-9]*)?)")
@@ -55,16 +106,6 @@ MAX_MAPILLARY_SEARCH_PAGES = 5
 MAX_MAPILLARY_RESULTS = 10_000
 MAX_MAPILLARY_DOWNLOADS = 10_000
 MAPILLARY_DOWNLOAD_SIZES = {"auto", *MAPILLARY_IMAGE_SIZES}
-
-
-def load_manifest(path: Path) -> dict:
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
-        raise ValueError(f"invalid manifest: {path.name}") from error
-    if not isinstance(payload, dict) or not isinstance(payload.get("images"), list):
-        raise ValueError(f"manifest has no image list: {path.name}")
-    return payload
 
 
 def dataset_summaries(data_root: Path) -> list[dict]:
@@ -90,12 +131,6 @@ def dataset_summaries(data_root: Path) -> list[dict]:
             }
         )
     return sorted(datasets, key=lambda item: (item["acquired_at"] or "", item["id"]), reverse=True)
-
-
-def dataset_manifest(data_root: Path, dataset_id: str) -> dict:
-    if not DATASET_ID.fullmatch(dataset_id):
-        raise ValueError("invalid dataset id")
-    return load_manifest(data_root / dataset_id / "manifest.json")
 
 
 def delete_dataset(data_root: Path, dataset_id: str) -> None:
@@ -262,7 +297,7 @@ def download_mapillary_panoramas(
 MAX_RETAINED_JOBS = 200
 
 
-class JobCancelled(Exception):
+class JobCanceled(Exception):
     """Raised by a job's work when a cancellation was requested; the message becomes the job's."""
 
 
@@ -278,7 +313,7 @@ def _launch_job(
     job_id = uuid.uuid4().hex
     cancel = threading.Event()
     with server.analysis_lock:
-        finished = [key for key, job in server.analysis_jobs.items() if job.get("status") in {"complete", "failed", "cancelled"}]
+        finished = [key for key, job in server.analysis_jobs.items() if job.get("status") in {"complete", "failed", "canceled"}]
         for key in finished[:max(0, len(server.analysis_jobs) - MAX_RETAINED_JOBS + 1)]:
             del server.analysis_jobs[key]
             server.job_cancellations.pop(key, None)
@@ -292,14 +327,14 @@ def _launch_job(
             server.analysis_jobs[job_id].update(status="running", **fields)
 
     # Long jobs poll this between steps; see cancel_job.
-    update.cancelled = cancel.is_set  # type: ignore[attr-defined]
+    update.canceled = cancel.is_set  # type: ignore[attr-defined]
 
     def run() -> None:
         try:
             result = work(update)
-        except JobCancelled as cancelled:
+        except JobCanceled as canceled:
             with server.analysis_lock:
-                server.analysis_jobs[job_id].update(message=str(cancelled), status="cancelled")
+                server.analysis_jobs[job_id].update(message=str(canceled), status="canceled")
         except Exception as error:  # noqa: BLE001 - reported to the polling client.
             with server.analysis_lock:
                 server.analysis_jobs[job_id].update(message=str(error), status="failed")
@@ -377,9 +412,8 @@ class ViewerServer(ThreadingHTTPServer):
         geometry = payload.get("geometry")
         parts = payload.get("parts")
         try:
-            shape = __import__("shapely.geometry", fromlist=["shape"]).shape
             if isinstance(parts, list) and parts:
-                centroid = __import__("shapely.ops", fromlist=["unary_union"]).unary_union([shape(part) for part in parts]).centroid
+                centroid = unary_union([shape(part) for part in parts]).centroid
             else:
                 centroid = shape(geometry).centroid
         except (TypeError, ValueError, KeyError, AttributeError) as error:
@@ -425,14 +459,14 @@ class ViewerServer(ThreadingHTTPServer):
         return {"reassociation": _launch_job(self, "footprint-reassociation", f"Queued re-association of {len(targets)} panoramas.", work)}
 
     def cancel_job(self, job_id: str) -> dict[str, Any] | None:
-        """Ask a cancellable job to stop after its current step."""
+        """Ask a cancelable job to stop after its current step."""
         with self.analysis_lock:
             job = self.analysis_jobs.get(job_id)
             if job is None:
                 return None
-            if job.get("cancellable") and job.get("status") in {"queued", "running"}:
+            if job.get("cancelable") and job.get("status") in {"queued", "running"}:
                 self.job_cancellations[job_id].set()
-                job["message"] = "Cancelling after the current panorama..."
+                job["message"] = "Canceling after the current panorama..."
             return dict(job)
 
     def start_batch_analysis(self, dataset_id: str, bbox: list[float] | None, force: bool) -> dict[str, Any]:
@@ -454,8 +488,8 @@ class ViewerServer(ThreadingHTTPServer):
 
         def work(update: Any) -> dict[str, Any]:
             for number, image in enumerate(images, start=1):
-                if update.cancelled():
-                    raise JobCancelled(f"Cancelled after {number - 1} of {len(images)} panoramas.")
+                if update.canceled():
+                    raise JobCanceled(f"Canceled after {number - 1} of {len(images)} panoramas.")
                 update(f"Analyzing panorama {number} of {len(images)}...", done=number - 1, current=str(image["id"]))
                 with self.analysis_run_lock:
                     run_analysis(self.analysis_backend, self.data_root, self.model_root, dataset_id, image, lambda _: None)
@@ -464,7 +498,7 @@ class ViewerServer(ThreadingHTTPServer):
         scope = "in the map view" if bbox is not None else "in the dataset"
         return _launch_job(
             self, "batch-analysis", f"Queued analysis of {len(images)} panoramas {scope}.", work,
-            total=len(images), done=0, cancellable=True, dataset=dataset_id,
+            total=len(images), done=0, cancelable=True, dataset=dataset_id,
         )
 
     def start_nearby_analysis(self, dataset_id: str, image_id: str) -> dict[str, Any]:
@@ -616,8 +650,10 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             if not server.has_dataset(dataset_id):
                 self.send_json({"error": "dataset not found"}, HTTPStatus.NOT_FOUND)
                 return
-            # Reference data (the cadastre) only in evaluation mode (?references=1): the analysis never uses it.
-            with_references = query.get("references", [""])[0] == "1"
+            # Blind labeling (?blind=1) hides every provider's values; reference data (the cadastre) only in
+            # evaluation mode (?references=1), never blind: the analysis never uses it.
+            blind = query.get("blind", [""])[0] == "1"
+            with_references = not blind and query.get("references", [""])[0] == "1"
             card = building_card(server.data_root / dataset_id, dataset_id, attributes_match.group(2), with_references=with_references)
             if card is None:
                 # Expected until a survey or city-analyser-attributes reaches this building; reference data may exist already.
@@ -625,7 +661,7 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                                 **({"references": references(server.data_root / dataset_id, attributes_match.group(2))} if with_references else {})},
                                HTTPStatus.NOT_FOUND)
             else:
-                self.send_json(card)
+                self.send_json(blind_card(card) if blind else card)
             return
         correction_match = FOOTPRINT_CORRECTION_ROUTE.fullmatch(path)
         if correction_match:
@@ -833,7 +869,10 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             except ValueError as error:  # ReviewError, or a malformed body
                 self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
             else:
-                if parse_qs(urlparse(self.path).query).get("references", [""])[0] == "1":
+                options = parse_qs(urlparse(self.path).query)
+                if options.get("blind", [""])[0] == "1":
+                    card = blind_card(card)
+                elif options.get("references", [""])[0] == "1":
                     card["references"] = references(server.data_root / dataset_id, attributes_match.group(2))
                 self.send_json(card)
             return
@@ -964,7 +1003,7 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
         self.close_connection = True
 
         def emit(event: dict[str, Any]) -> None:
-            self.wfile.write(f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode("utf-8"))
+            self.wfile.write(f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
             self.wfile.flush()
 
         images = server.images_by_id(dataset_id)

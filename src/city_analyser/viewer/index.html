@@ -169,8 +169,8 @@
                  <label class="field">Construction year
                    <input id="review-construction-year" type="number" min="1000" max="2100" step="1" inputmode="numeric" placeholder="Cannot tell" />
                  </label>
-                 <label class="check" title="An evaluation label is kept as ground truth for experiments: choose the buildings first, then do not change the label after seeing a model's answers">
-                   <input id="review-evaluation" type="checkbox" /> Use as ground truth (evaluation set)
+                 <label class="check" title="Blind mode (?blind=1) keeps every label as ground truth for experiments: the answers stay hidden while you label" hidden>
+                   <input id="review-evaluation" type="checkbox" disabled /> Ground truth (evaluation set)
                  </label>
                  <label class="field">Note <textarea id="review-note" rows="2" maxlength="500" placeholder="What in the imagery decided it (optional)"></textarea></label>
                  <p id="building-card-review-message" class="building-card-message" role="status"></p>
