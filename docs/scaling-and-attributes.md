@@ -24,8 +24,8 @@ The critical path is `analyze_panorama` in `building_analysis.py`. The review fo
 | 7 | The SAM 2 image encoder ran once per view | **Fixed**: views are encoded in batches; only the prompt decoder runs per view |
 | 8 | Mask merging compared full-resolution mask pairs, O(N^2 x W x H) | **Fixed**: comparison restricted to the bounding box of each view pair's shared region (identical result, tested) |
 | 9 | One panorama at a time, no overlap between CPU and model work | **Partly fixed**: `city-analyser-analyze` overlaps model stages with association and prefetches OSM, locally and with a remote worker (which now runs the model stages only, so its GPU lock never covers CPU work). Cross-panorama GPU batching is not implemented |
-| 10 | OSM comes from Overpass per ~110 m cell: fine locally, rate-limited and not reproducible at scale | Open: use a frozen Geofabrik extract (section 2) |
-| 11 | The downloader fetches the largest derivative, but analysis caps width at 2048 px | Open: download 2048 px derivatives for batch runs |
+| 10 | OSM comes from Overpass per ~110 m cell: fine locally, rate-limited and not reproducible at scale | **Partly fixed**: `city-analyser-osm` freezes the cells a dataset was analyzed against. A Geofabrik extract (section 2) is still open |
+| 11 | The downloader fetches the largest derivative, but analysis caps width at 2048 px | **Fixed**: `city-analyser-download --image-size 2048` |
 
 The project's own benchmark also shows that instances now decide building extent: Mask2Former brings no gain over SegFormer-B5, and the semantic stage mainly supplies vegetation and a fallback. That stage is a candidate for simplification (section 4).
 
@@ -38,7 +38,7 @@ On the 3 `demo-san-jose` panoramas, CPU only, `BUILDING_ANALYSIS_MODEL=balanced`
 | Full analysis, models loaded | 117-131 s per panorama | 89-98 s per panorama |
 | Re-analysis after an association or `ANALYSIS_VERSION` change | same as a full analysis | **0.5-0.6 s per panorama** |
 
-Run-to-run variation on the CPU is about ±15 % (a warm baseline run was slower than a cold one), and the detector code did not change. **CPU model speed is therefore unchanged within noise.** The measured gain is the stage cache. The device-side view sampling and batched SAM encoding target GPUs and have not been measured.
+The association has grown since (mask quality, a wider pose search); current timings are in the [guide](guide.md#analysis). Run-to-run variation on the CPU is about ±15 % (a warm baseline run was slower than a cold one), and the detector code did not change. **CPU model speed is therefore unchanged within noise.** The measured gain is the stage cache. The device-side view sampling and batched SAM encoding target GPUs and have not been measured.
 
 Quality on the separation benchmark (8 annotated panoramas, 52 buildings) is unchanged within noise:
 
@@ -147,8 +147,8 @@ Protocol:
 
 1. Attribute benchmark with Lisbon (BGRI and Alvalade) and Catastro (Valencia), with the prior and the metrics above.
 2. Multi-view visual classifier.
-3. VLM prototype behind the GEM provider interface.
-4. Frozen OSM snapshot in GeoParquet.
+3. VLM prototype behind the GEM provider interface (done: `city-analyser-survey`).
+4. Frozen OSM snapshot in GeoParquet (per-dataset frozen cells done: `city-analyser-osm`).
 5. Postgres job queue and H3 partitions.
 6. Measure GPU throughput and memory with `city-analyser-analyze --report` and replace the estimates in section 3.
 

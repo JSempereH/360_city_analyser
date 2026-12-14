@@ -88,5 +88,4 @@ Rules to follow before changing OSM:
 ## Next steps
 
 1. Add buildings missing from OSM, and edit single parts of a split.
-2. Suggest corrections from cadastral footprints or EUBUCCO, with license checks.
-3. Triangulate facade lines and party walls from several panoramas with the existing SfM to propose translations and splits automatically.
+2. Triangulate facade lines and party walls from several panoramas with the existing SfM to propose translations and splits automatically.

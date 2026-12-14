@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
+  <title>Viewer architecture: browser, stdlib server and dataset files</title>
+  <rect width="880" height="420" rx="12" fill="#f7f7f4"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3d3d3a"/></marker></defs>
+  <g fill="#fff" stroke="#3d3d3a" stroke-width="1.4">
+    <rect x="24" y="40" width="300" height="350" rx="10"/>
+    <rect x="370" y="40" width="200" height="350" rx="10"/>
+    <rect x="616" y="40" width="240" height="350" rx="10"/>
+  </g>
+  <g font-weight="600" fill="#1f1f1d" font-size="14">
+    <text x="40" y="66">Browser (ES modules, no build)</text>
+    <text x="386" y="66">local_viewer.py</text>
+    <text x="632" y="66">data/&lt;dataset&gt;/</text>
+  </g>
+  <g fill="#e8f0fb" stroke="#2a78d6">
+    <rect x="40" y="84" width="268" height="78" rx="6"/>
+    <rect x="40" y="174" width="268" height="52" rx="6"/>
+    <rect x="40" y="238" width="268" height="52" rx="6"/>
+    <rect x="40" y="302" width="268" height="72" rx="6"/>
+  </g>
+  <g fill="#1f1f1d">
+    <text x="52" y="104" font-weight="600">WebGL canvas (app.js)</text>
+    <text x="52" y="122">one quad; the fragment shader casts a ray</text>
+    <text x="52" y="138">per pixel and samples 4 textures:</text>
+    <text x="52" y="154">panorama, selection, vegetation, instances</text>
+    <text x="52" y="194" font-weight="600">2D overlay canvas + DOM</text>
+    <text x="52" y="212">wall guide, navigation arrows</text>
+    <text x="52" y="258" font-weight="600">Leaflet map (+ map window)</text>
+    <text x="52" y="276">footprints, captures, view beam</text>
+    <text x="52" y="322" font-weight="600">Panels (pure .mjs helpers)</text>
+    <text x="52" y="340">building card, review queue,</text>
+    <text x="52" y="356">assistant (SSE), presentation</text>
+  </g>
+  <g fill="#1f1f1d">
+    <text x="386" y="92">http.server, stdlib only</text>
+    <text x="386" y="118" font-weight="600">Validates before serving</text>
+    <text x="386" y="136">ANALYSIS_VERSION, input</text>
+    <text x="386" y="152">fingerprint, PNG sha256</text>
+    <text x="386" y="180" font-weight="600">Encodes on demand</text>
+    <text x="386" y="198">one-building mask PNG</text>
+    <text x="386" y="214">instance color overlay</text>
+    <text x="386" y="230">(lru_cache by sha256)</text>
+    <text x="386" y="258" font-weight="600">Answers</text>
+    <text x="386" y="276">/pick (u, v) -&gt; OSM id</text>
+    <text x="386" y="292">building card, reports,</text>
+    <text x="386" y="308">reviews, footprint edits</text>
+    <text x="386" y="336" font-weight="600">Runs jobs</text>
+    <text x="386" y="354">analysis, downloads,</text>
+    <text x="386" y="370">assistant model calls</text>
+  </g>
+  <g fill="#1f1f1d">
+    <text x="632" y="92">manifest.json (GPS, heading,</text>
+    <text x="632" y="108">camera_up, sequence)</text>
+    <text x="632" y="134">images/pano-*.jpg (2:1)</text>
+    <text x="632" y="160">analysis/&lt;id&gt;.json</text>
+    <text x="644" y="176" fill="#5f5e5a">pose, buildings, hashes</text>
+    <text x="632" y="200">analysis/&lt;id&gt;-ids.png</text>
+    <text x="644" y="216" fill="#5f5e5a">uint16 OSM ordinal per pixel</text>
+    <text x="632" y="240">-facades.png, -instances.png</text>
+    <text x="632" y="266">attributes/, crops/, reports/</text>
+    <text x="632" y="292">reviews.jsonl (append only)</text>
+    <text x="632" y="318">data/.osm-cache/ (cells)</text>
+    <text x="632" y="344">building-index.json</text>
+  </g>
+  <g stroke="#3d3d3a" stroke-width="1.4" fill="none" marker-end="url(#a)">
+    <path d="M324 130 H368"/><path d="M370 160 H326"/>
+    <path d="M570 130 H614"/><path d="M616 200 H572"/>
+  </g>
+  <text x="330" y="122" font-size="11" fill="#5f5e5a">GET/POST</text>
+  <text x="576" y="122" font-size="11" fill="#5f5e5a">read</text>
+</svg>

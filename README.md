@@ -50,9 +50,9 @@ uv run city-analyser-export madrid-salesas --provider merged
 | Command | What it does | Useful options |
 |---|---|---|
 | `city-analyser-download` | Mapillary panoramas and a manifest into `data/<dataset>/` | `--center` + `--radius-m`, `--bbox`, `--tiled-bbox`, `--max-images`, `--min-spacing-m`, `--captured-after`, `--dry-run` |
-| `city-analyser-analyze <dataset>` | Per-panorama analysis into `data/<dataset>/analysis/` | `--limit`, `--force`, `--retry-failed`, `--skip-low-quality`, `--max-views-per-building`, `--perception-only` |
+| `city-analyser-analyze <dataset>` | Per-panorama analysis into `data/<dataset>/analysis/` | `--limit`, `--force`, `--retry-failed`, `--skip-low-quality`, `--max-views-per-building`, `--perception-only`, `--workers` |
 | `city-analyser-survey <dataset>` | Walks the dataset tile by tile and describes each building | `--no-vlm`, `--max-tiles`, `--max-buildings`, `--vlm-backend {transformers,openai}`, `--vlm-model`, `--vlm-url` |
-| `city-analyser-export <dataset>` | Per-building table under `data/<dataset>/exports/` | `--provider {osm-tag-prior,vlm_<model>,human-review,merged}` |
+| `city-analyser-export <dataset>` | Per-building table and a printable dataset report under `data/<dataset>/exports/`, and an OpenQuake exposure model | `--provider {osm-tag-prior,vlm_<model>,human-review,merged}`, `--openquake`, `--replacement-cost-per-m2` |
 | `city-analyser-progress <dataset>` | Progress page of a running batch (map, ETA, errors) | `--watch SECONDS` |
 | `city-analyser-results export/import` | Move results between machines, such as from Colab to your laptop | `--with-images` |
 

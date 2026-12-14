@@ -4,29 +4,40 @@
 
 ```text
 src/city_analyser/          installable package (import name `city_analyser`)
-  building_analysis.py      segmentation, OSM footprints, pose refinement, facade association
+  building_analysis.py      the per-panorama pipeline: perception, association, artifacts, masks for the viewer
+  osm_footprints.py         OSM footprints: parsing, heights, download and the per-cell cache
+  semantic_segmentation.py  building and vegetation confidences (SegFormer or Mask2Former)
+  wall_rendering.py         OSM walls drawn into owner/depth buffers, leveling of tilted cameras
+  pose_search.py            camera pose refinement against the projected walls
   building_instances.py     per-building instance masks (Grounding DINO + SAM 2 or YOLOE)
   facade_geometry.py        vectorized OSM wall projection and occlusion
   panorama_geometry.py      equirectangular <-> perspective projection
+  geo.py                    Earth radius and great-circle distance
+  datasets.py               dataset ids and manifests (data/<dataset>/manifest.json)
   image_quality.py          sharpness, brightness and file-size facts and flags per panorama
+  mask_quality.py           city-analyser-mask-quality: flags masks that disagree with their projected walls
   building_index.py         city-analyser-index: which panoramas see which building (geometry only)
   attributes/               attribute providers (OSM-tag prior, vision-language via a server or in process),
                             GEM v3 structure, fusion and abstention, and the merged card the viewer shows
   survey.py                 city-analyser-survey: walks a dataset tile by tile, analyzes, then describes buildings
   demo.py                   city-analyser-demo: presentation copy of a dataset, with simulated answers where none are real
   results.py                city-analyser-results: export a survey's results (e.g. from Colab) and import them, keeping reviews
-  groundtruth/              city-analyser-groundtruth: reference data (Spanish cadastre, evaluation set, OSM tags)
+  groundtruth/              city-analyser-groundtruth: reference data (Spanish cadastre, French BDNB, evaluation set, OSM tags)
   experiments/              city-analyser-experiment: experiment files, isolated runs, metrics and comparison reports
   multi_view_analysis.py    evidence fusion across nearby captures
   sfm_refinement.py         optional PyCOLMAP sparse depth
   analysis_backend.py       local or remote perception (model stages) dispatch; association is always local
   analysis_cache.py         fingerprints and atomic artifact writes
   stage_cache.py            content-addressed cache of model-stage outputs
+  osm_snapshot.py           city-analyser-osm: freeze, check and rebuild a dataset's OSM footprints
   footprint_corrections.py  reviewed, versioned OSM footprint corrections
   footprint_issues.py       review queue from per-panorama footprint diagnostics
   footprint_cli.py          city-analyser-footprints (list, export for JOSM)
   batch_analysis.py         city-analyser-analyze (whole dataset, pipelined, resumable)
   building_table.py         city-analyser-export: per-building table, views, coverage report, export manifest
+  dataset_report.py         report.html: the printable dataset report the export writes
+  openquake_export.py       OpenQuake exposure model (NRML 0.5 and asset CSV) from the building table
+  analysis_index.py         per-dataset SQLite index: panoramas per building and diagnostics, for the viewer
   run_ledger.py             append-only record of finished, failed and skipped panoramas
   run_progress.py           progress file, ETA, and the progress page with a status map
   building_inspection/      building-level reports and crop export (below)
@@ -34,6 +45,7 @@ src/city_analyser/          installable package (import name `city_analyser`)
                             modules: deep links, map geometry, navigation, review queue, footprint
                             editor, wall projection, building card, attribute map colors, presentation script)
   local_viewer.py           city-analyser-viewer
+  tile_cache.py             OpenStreetMap map tiles kept on disk for offline viewing
   mapillary_street_download.py  city-analyser-download
   download_models.py        city-analyser-models
   remote_analysis_worker.py city-analyser-worker (GPU perception only, POST /api/v2/perception)
@@ -128,7 +140,7 @@ GEM attributes come from the attribute providers, which consume the ranked evide
 
 `survey.run_survey` drives the city-scale workflow. It plans square tiles over the panoramas (`plan_tiles`, serpentine order), calls `analyze_dataset(image_ids=...)` per tile, and describes a building once every panorama the geometric index expects to see it (within 50 m) has been visited. A building's record in `survey-state.json` keeps a key of its views that are done in the run ledger, so a view analyzed later (after a transient failure, or a new download) triggers a new description. A tile is marked done only when none of its panoramas failed. Buildings an analysis matched although the index did not expect them are described after the last tile.
 
-The viewer reads `GET /api/datasets/{dataset}/building-attributes/{building-id}`, built by `attributes.card.building_card` from every `attributes-*.json` of the building: an OSM tag wins, otherwise the newest model answer; other providers stay under `others`, and the card adds the GEM string, the meaning of each GEM code, and up to three observations with links to their crops.
+The viewer reads `GET /api/datasets/{dataset}/building-attributes/{building-id}`, built by `attributes.card.building_card` from every `attributes-*.json` of the building: an OSM tag wins, then the newest model answer, then the geometric measurement (`image-geometry`); other providers stay under `others`, and the card adds the GEM string, the meaning of each GEM code, and up to three observations with links to their crops.
 
 `attributes.cli.ModelSettings` is the one description of the model (backend, model, URL, token, request options), built from the command line for the survey and from `ATTRIBUTES_VLM_*` for the viewer. Clients implement `chat(messages)`, `stream(messages)` and `generate(images, prompt)`; `VLMProvider.predict(..., on_event)` streams each view's text when the client can. The prompt (`PROMPT_VERSION` 4) adds the region's construction history from `attributes.regional` (`GUIDANCE_VERSION`) and asks for field notes before the JSON answer; the notes are stored per view (`reasoning`) and both versions are part of the inputs fingerprint. `attributes.assistant.Assistant` runs one model call at a time for the viewer: `analyze` (live provider run, saved like a survey answer) and `chat` (photos, record summary and regional guidance as context; it never writes).
 
@@ -138,10 +150,12 @@ The viewer reads `GET /api/datasets/{dataset}/building-attributes/{building-id}`
 
 `analyze_panorama` runs in two phases:
 
-- `perceive_panorama`: the model stages. Semantic confidences (uint8, 255 = 1.0) and the instance map are cached by `stage_cache` under a key built from the panorama SHA-256, the model ID, the revision in the local Hugging Face cache, and the stage's settings and `*_STAGE_VERSION`. The minimum confidence is applied when the confidences are read, so it is not part of the key. On a full cache hit the panorama is not decoded and no model is loaded.
+- `perceive_panorama`: the model stages. Semantic confidences (uint8, 255 = 1.0) and the instance map are cached by `stage_cache` under a key built from the panorama SHA-256, the model ID, the revision in the local Hugging Face cache, and the stage's settings and `*_STAGE_VERSION`. The minimum confidence is applied when the confidences are read, so it is not part of the key. On a full cache hit the panorama is not decoded and no model is loaded. The image quality measures are cached the same way (stage `quality`), so re-associating a panorama does not decode it either.
 - `associate_panorama`: pose refinement, OSM projection and naming, and artifact publication. It is pure CPU work and is what `ANALYSIS_VERSION` versions.
 
-Model input views are sampled bilinearly on the inference device (`panorama_geometry.perspective_tiles_torch`); projection grids depend only on geometry and are memoized. `batch_analysis` overlaps `perceive_panorama` for one panorama with `associate_panorama` for the previous one and prefetches OSM footprints. With a remote worker only `perceive_panorama` moves: the request is the JPEG plus the perception configuration, the answer is an `.npz` of confidences and the instance map, and `--perception-only` runs just that stage to fill the stage cache.
+The pose search (`pose_search`) scores 28 candidate poses by the IoU of the projected walls with the observed buildings at 1/8 resolution. That IoU needs only the union of the walls, so `facade_geometry.facade_silhouette` draws every wall's column spans at once without a depth test, with the same arithmetic as `render_facade` (the full owner/depth render is still used when the ground-line term is on). `facing_edges` tests all footprints' sample points in one pass, `visible_facades` finds the visible runs of every wall at once, and `free_space_offset` returns before the Shapely union when the camera is outside every blocking footprint's bounding box widened by the clearance. Tests compare the silhouette, the facing test and the visible runs with the general per-wall code.
+
+Model input views are sampled bilinearly on the inference device (`panorama_geometry.perspective_tiles_torch`); projection grids depend only on geometry and are memoized. `batch_analysis` overlaps `perceive_panorama` for one panorama with `associate_panorama` for the previous ones and prefetches OSM footprints; `--workers` runs that many associations at once in spawned processes (not forked: the parent may hold CUDA threads); they are collected in order, so the report keeps the panorama order, while the ledger records each outcome as it finishes. With a remote worker only `perceive_panorama` moves: the request is the JPEG plus the perception configuration, the answer is an `.npz` of confidences and the instance map, and `--perception-only` runs just that stage to fill the stage cache.
 
 ## Batch runs
 
@@ -152,6 +166,10 @@ Model input views are sampled bilinearly on the inference device (`panorama_geom
 Panorama analysis metadata also lists `visual_instances` (detector score, views, naming mode and OSM IDs per instance), and each building lists the instances that carry it. The instance PNG is hashed like the other masks and is optional in the contract, so analyses without the instance stage stay valid.
 
 Panorama analysis metadata records one input fingerprint over the panorama bytes, recorded GPS and heading, SfM payload, model request and projection settings. Both PNG masks have recorded hashes and dimensions. The masks are atomically replaced first and metadata is published last, so an interrupted run cannot validate a mixed generation. `load_analysis` rejects the current artifacts whenever any of these checks fails; older versions are recalculated rather than migrated.
+
+Questions asked per building rather than per panorama (which panoramas show `way/123`, the footprint review queue) are answered from `analysis_index`, a SQLite file at `<dataset>/analysis-index.sqlite` derived from the analysis JSON. Every query first checks each file's size and modification time and re-reads only what changed, so files replaced or rewritten in place are picked up; the index is never a source of truth, and when it cannot be opened the callers fall back to reading the JSON files.
+
+Every published file takes the mode a plain `open` would give it (0666 less the umask): `tempfile.mkstemp` creates 0600 files, which another user, a container or a web server could not read.
 
 OSM geometry remains embedded in each accepted building record because the exact `Polygon` or `MultiPolygon` used for projection must also drive map display and reports. OpenStreetMap is the footprint source and the building identity.
 
@@ -178,7 +196,7 @@ POST /api/datasets/{dataset}/building-attributes/{id}/analyze     run the model 
 POST /api/datasets/{dataset}/building-attributes/{id}/chat        {messages}: answer about the building, streamed as server-sent events
 GET  /api/datasets/{dataset}/analysis/{image}/mask?layer=instances  RGBA overlay, one color per visual instance
 POST /api/datasets/{dataset}/analysis-batch                       {bbox?, force?}: background analysis job
-POST /api/jobs/{job-id}/cancel                                    stop a cancellable job after its current step
+POST /api/jobs/{job-id}/cancel                                    stop a cancelable job after its current step
 ```
 
-Jobs report `total` and `done` when they process several panoramas; a cancelled job ends with status `cancelled`.
+Jobs report `total` and `done` when they process several panoramas; a canceled job ends with status `canceled`.

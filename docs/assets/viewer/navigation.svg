@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
+  <title>Navigation arrows: neighbouring captures projected as points on a flat ground plane</title>
+  <rect width="880" height="300" rx="12" fill="#f7f7f4"/>
+  <g transform="translate(30 30)">
+    <rect width="380" height="240" fill="#fff" stroke="#3d3d3a"/>
+    <path d="M0 200H380" stroke="#3d3d3a"/>
+    <path d="M40 200V120" stroke="#1f1f1d" stroke-width="3"/><circle cx="40" cy="120" r="5" fill="#1f1f1d"/>
+    <circle cx="320" cy="200" r="7" fill="#eb6834"/>
+    <path d="M40 120 L320 200" stroke="#2a78d6"/>
+    <path d="M40 120 H360" stroke="#5f5e5a" stroke-dasharray="4 3"/>
+    <text x="48" y="170" fill="#1f1f1d" font-size="12">h = 2.1 m</text>
+    <text x="60" y="226" fill="#1f1f1d">horizontal distance D (≤ 30 m)</text>
+    <text x="290" y="226" fill="#eb6834">next capture</text>
+    <text x="120" y="140" fill="#2a78d6">depression atan(h / D)</text>
+  </g>
+  <g fill="#1f1f1d">
+    <text x="440" y="56" font-weight="600" font-size="14">projectGroundPanoramaToView (navigation.mjs)</text>
+    <text x="440" y="84">β = bearing to the capture - (heading + yaw)</text>
+    <text x="440" y="104" font-family="ui-monospace, monospace">x = D sin β,  z₀ = D cos β</text>
+    <text x="440" y="124" font-family="ui-monospace, monospace">y = -h cos(pitch) + z₀ sin(pitch)</text>
+    <text x="440" y="144" font-family="ui-monospace, monospace">z =  h sin(pitch) + z₀ cos(pitch)</text>
+    <text x="440" y="164" font-family="ui-monospace, monospace">screen = (x/z / tan(fov/2), y/z / (tan(fov/2)/a))</text>
+    <text x="440" y="196">Candidates: same sequence, 1 to 30 m away, a straight line</text>
+    <text x="440" y="214">that crosses no footprint, and at least 10° of bearing</text>
+    <text x="440" y="232">from a nearer arrow (nearestPanoramasByBearing).</text>
+    <text x="440" y="262" fill="#5f5e5a">The analysis projects walls from 1.7 m; the arrows assume 2.1 m.</text>
+  </g>
+</svg>

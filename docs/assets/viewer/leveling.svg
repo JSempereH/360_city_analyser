@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 330" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
+  <title>Leveling a tilted panorama with the smallest rotation taking world up to camera_up</title>
+  <rect width="880" height="330" rx="12" fill="#f7f7f4"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+  <g transform="translate(150 190)">
+    <circle r="120" fill="#fff" stroke="#3d3d3a"/>
+    <ellipse rx="120" ry="30" fill="none" stroke="#2a78d6" stroke-width="1.6"/>
+    <ellipse rx="120" ry="30" fill="none" stroke="#eb6834" stroke-width="1.6" transform="rotate(-13)"/>
+    <g color="#2a78d6" stroke="#2a78d6" stroke-width="2"><path d="M0 0V-110" marker-end="url(#a)"/></g>
+    <g color="#eb6834" stroke="#eb6834" stroke-width="2"><path d="M0 0 L25 -107" marker-end="url(#a)"/></g>
+    <path d="M0 -60 A60 60 0 0 1 13.5 -58.5" fill="none" stroke="#1f1f1d"/>
+    <text x="-60" y="-118" fill="#2a78d6">(0, 1, 0)</text>
+    <text x="30" y="-112" fill="#eb6834">camera_up</text>
+    <text x="8" y="-66" fill="#1f1f1d">θ</text>
+    <text x="-116" y="52" fill="#2a78d6" font-size="12">true horizon</text>
+    <text x="-30" y="-44" fill="#eb6834" font-size="12">panorama equator</text>
+  </g>
+  <g fill="#1f1f1d">
+    <text x="320" y="56" font-weight="600" font-size="14">camera_up = (x, y, z): world up seen in the panorama frame</text>
+    <text x="320" y="84">Mapillary's computed_rotation gives it per capture. A handheld or</text>
+    <text x="320" y="102">bike-mounted camera is often tilted 5 to 15°, so the panorama's</text>
+    <text x="320" y="120">equator is not the horizon and vertical walls lean.</text>
+    <text x="320" y="152" font-weight="600">Rodrigues rotation from (0, 1, 0) to camera_up, axis v = (z, 0, -x):</text>
+    <text x="340" y="180" font-family="ui-monospace, monospace">L = I + [v]x + [v]x² / (1 + y)</text>
+    <text x="340" y="226" font-family="ui-monospace, monospace">L =</text>
+    <path d="M384 196 v52 M584 196 v52" stroke="#1f1f1d" stroke-width="1.4"/>
+    <text x="400" y="208" font-family="ui-monospace, monospace">1 - x²k</text>
+    <text x="480" y="208" font-family="ui-monospace, monospace">x</text>
+    <text x="520" y="208" font-family="ui-monospace, monospace">-xzk</text>
+    <text x="400" y="226" font-family="ui-monospace, monospace">-x</text>
+    <text x="480" y="226" font-family="ui-monospace, monospace">y</text>
+    <text x="520" y="226" font-family="ui-monospace, monospace">-z</text>
+    <text x="400" y="244" font-family="ui-monospace, monospace">-xzk</text>
+    <text x="480" y="244" font-family="ui-monospace, monospace">z</text>
+    <text x="520" y="244" font-family="ui-monospace, monospace">1 - z²k</text>
+    <text x="604" y="226" font-family="ui-monospace, monospace">k = 1 / (1 + y)</text>
+    <text x="320" y="276">Viewer: p = L w (shader, levelMatrix). Analysis: masks rendered level</text>
+    <text x="320" y="294">are resampled with w = Lᵀ p (_level_lookup). Same matrix, both sides.</text>
+    <text x="320" y="312" fill="#5f5e5a">Both skip y &lt; 0.5 (camera pointing up or down); the analysis also skips θ &lt; 0.5°.</text>
+  </g>
+</svg>

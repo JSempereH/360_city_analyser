@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
+  <title>OSM walls rasterized per panorama column with an exact ray-segment depth</title>
+  <rect width="880" height="380" rx="12" fill="#f7f7f4"/>
+  <text x="24" y="34" font-weight="600" font-size="14" fill="#1f1f1d">Top view: one ray per panorama column</text>
+  <g transform="translate(40 60)">
+    <rect width="380" height="290" fill="#fff" stroke="#3d3d3a"/>
+    <polygon points="210,30 330,30 330,110 210,110" fill="#fde3d6" stroke="#eb6834"/>
+    <polygon points="60,40 160,40 160,95 60,95" fill="#dbe8f8" stroke="#2a78d6"/>
+    <polygon points="110,140 170,140 170,175 110,175" fill="#dbe8f8" stroke="#2a78d6" stroke-dasharray="3 2"/>
+    <circle cx="190" cy="250" r="6" fill="#1f1f1d"/>
+    <text x="200" y="270" fill="#1f1f1d">camera (0, 0)</text>
+    <g stroke="#5f5e5a" stroke-width="1">
+      <path d="M190 250 L250 110"/><path d="M190 250 L290 110"/><path d="M190 250 L130 175"/><path d="M190 250 L95 95"/>
+    </g>
+    <circle cx="250" cy="110" r="3.5" fill="#eb6834"/><circle cx="290" cy="110" r="3.5" fill="#eb6834"/>
+    <circle cx="130" cy="175" r="3.5" fill="#2a78d6"/>
+    <text x="262" y="128" fill="#1f1f1d" font-size="12">d(c) = ray ∩ wall</text>
+    <text x="8" y="196" fill="#1f1f1d" font-size="12">nearer wall wins:</text>
+    <text x="8" y="212" fill="#1f1f1d" font-size="12">z-buffer per pixel</text>
+    <text x="8" y="282" fill="#5f5e5a" font-size="12">only facing, unshared, unoccluded walls</text>
+  </g>
+  <text x="460" y="34" font-weight="600" font-size="14" fill="#1f1f1d">Side view: rows of the wall in column c</text>
+  <g transform="translate(460 60)">
+    <rect width="400" height="200" fill="#fff" stroke="#3d3d3a"/>
+    <path d="M0 170H400" stroke="#3d3d3a"/>
+    <path d="M40 170V140" stroke="#1f1f1d" stroke-width="3"/>
+    <circle cx="40" cy="140" r="5" fill="#1f1f1d"/>
+    <rect x="300" y="30" width="16" height="140" fill="#fde3d6" stroke="#eb6834"/>
+    <path d="M40 140 L300 30" stroke="#2a78d6"/><path d="M40 140 L300 170" stroke="#2a78d6"/>
+    <path d="M40 140 H300" stroke="#5f5e5a" stroke-dasharray="4 3"/>
+    <text x="150" y="134" fill="#1f1f1d">d(c)</text>
+    <text x="60" y="108" fill="#2a78d6">e_top</text><text x="64" y="166" fill="#2a78d6">e_bottom</text>
+    <text x="10" y="132" fill="#1f1f1d" font-size="12">h_c</text>
+    <text x="322" y="34" fill="#1f1f1d" font-size="12">top: OSM height</text>
+    <text x="322" y="50" fill="#1f1f1d" font-size="12">or levels × 3.2 m,</text>
+    <text x="322" y="66" fill="#1f1f1d" font-size="12">32 m if unknown</text>
+    <text x="322" y="166" fill="#1f1f1d" font-size="12">min_height</text>
+  </g>
+  <g fill="#1f1f1d" font-family="ui-monospace, monospace" font-size="13">
+    <text x="460" y="292">e_top    = atan2(h_top - h_c, d(c))</text>
+    <text x="460" y="312">row_top  = ceil((0.5 - e_top / π) · H)</text>
+    <text x="460" y="332">row_bot  = floor((0.5 - e_bottom / π) · H)</text>
+    <text x="460" y="356" font-family="system-ui, sans-serif" fill="#5f5e5a">The browser draws the editor's wall guide the same way.</text>
+  </g>
+</svg>

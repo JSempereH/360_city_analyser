@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 400" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
+  <title>From a screen pixel to a panorama texel</title>
+  <rect width="880" height="400" rx="12" fill="#f7f7f4"/>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3d3d3a"/></marker></defs>
+  <g fill="#fff" stroke="#3d3d3a" stroke-width="1.3">
+    <rect x="20" y="30" width="150" height="120" rx="8"/>
+    <rect x="200" y="30" width="150" height="120" rx="8"/>
+    <rect x="380" y="30" width="150" height="120" rx="8"/>
+    <rect x="560" y="30" width="150" height="120" rx="8"/>
+    <rect x="740" y="30" width="120" height="120" rx="8"/>
+  </g>
+  <g fill="#1f1f1d">
+    <text x="32" y="52" font-weight="600">1. Screen ray</text>
+    <text x="32" y="74">s = (x, y) in [-1, 1]</text>
+    <text x="32" y="94">f = tan(fov/2) / a</text>
+    <text x="32" y="114">d = norm(x a f, y f, 1)</text>
+    <text x="32" y="136" fill="#5f5e5a" font-size="12">a = width / height</text>
+    <text x="212" y="52" font-weight="600">2. Pitch</text>
+    <text x="212" y="74">about the view's</text>
+    <text x="212" y="92">own x axis (right)</text>
+    <text x="212" y="114">d' = Rx(pitch) d</text>
+    <text x="212" y="136" fill="#5f5e5a" font-size="12">first: no horizon roll</text>
+    <text x="392" y="52" font-weight="600">3. Yaw</text>
+    <text x="392" y="74">about world up (y)</text>
+    <text x="392" y="96">w = Ry(yaw) d'</text>
+    <text x="392" y="118" fill="#5f5e5a" font-size="12">w: level direction,</text>
+    <text x="392" y="134" fill="#5f5e5a" font-size="12">relative to the heading</text>
+    <text x="572" y="52" font-weight="600">4. Tilt</text>
+    <text x="572" y="74">into the camera's</text>
+    <text x="572" y="92">own frame</text>
+    <text x="572" y="114">p = L w</text>
+    <text x="572" y="136" fill="#5f5e5a" font-size="12">L from camera_up</text>
+    <text x="752" y="52" font-weight="600">5. Texel</text>
+    <text x="752" y="74">lon = atan2(px, pz)</text>
+    <text x="752" y="94">lat = asin(py)</text>
+    <text x="752" y="114">u = 0.5 + lon/2pi</text>
+    <text x="752" y="134">v = 0.5 - lat/pi</text>
+  </g>
+  <g stroke="#3d3d3a" stroke-width="1.4" marker-end="url(#a)"><path d="M170 90H198"/><path d="M350 90H378"/><path d="M530 90H558"/><path d="M710 90H738"/></g>
+  <g transform="translate(60 180)">
+    <rect width="560" height="190" fill="#fff" stroke="#3d3d3a"/>
+    <g stroke="#d3d1c7" stroke-width="1">
+      <path d="M140 0V190M280 0V190M420 0V190M0 47.5H560M0 142.5H560"/>
+    </g>
+    <path d="M0 95H560" stroke="#2a78d6" stroke-width="1.6"/>
+    <path d="M280 0V190" stroke="#eb6834" stroke-width="1.6"/>
+    <circle cx="380" cy="60" r="5" fill="#1f1f1d"/>
+    <path d="M280 95 L380 95 L380 60" fill="none" stroke="#1f1f1d" stroke-dasharray="4 3"/>
+    <text x="318" y="112" fill="#1f1f1d">lon</text>
+    <text x="386" y="82" fill="#1f1f1d">lat</text>
+    <text x="388" y="56" fill="#1f1f1d">(u, v)</text>
+    <text x="6" y="88" fill="#2a78d6" font-size="12">horizon, v = 0.5</text>
+    <text x="286" y="182" fill="#eb6834" font-size="12">heading, u = 0.5</text>
+    <text x="6" y="16" fill="#5f5e5a" font-size="12">u = 0 (heading - 180°)</text>
+    <text x="440" y="16" fill="#5f5e5a" font-size="12">u = 1 (wraps: REPEAT)</text>
+  </g>
+  <g fill="#1f1f1d">
+    <text x="650" y="200" font-weight="600">Equirectangular texture</text>
+    <text x="650" y="222">x right, y up, z forward;</text>
+    <text x="650" y="240">the image center is the</text>
+    <text x="650" y="258">recorded compass heading.</text>
+    <text x="650" y="284">One pixel spans 360°/W in</text>
+    <text x="650" y="302">longitude, 180°/H in latitude:</text>
+    <text x="650" y="320">0.176° at 2048 x 1024.</text>
+    <text x="650" y="346">Picking runs the same chain</text>
+    <text x="650" y="364">in JS (panoramaUvAt).</text>
+  </g>
+</svg>

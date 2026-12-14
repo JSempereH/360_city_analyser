@@ -36,8 +36,11 @@ nav:
   - User guide: guide.md
   - Remote inference: remote-inference.md
   - Architecture: architecture.md
+  - Viewer internals: viewer-internals.md
   - Footprint corrections: footprint-corrections.md
-  - Scaling and attributes: scaling-and-attributes.md
+  - Design notes:
+      - Scaling and attributes (October 2026): scaling-and-attributes.md
+      - Deterministic attributes (November 2026): deterministic-attributes.md
 
 markdown_extensions:
   - admonition
