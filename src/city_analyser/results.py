@@ -39,7 +39,7 @@ from .multi_view_analysis import panorama_coordinates
 from .osm_footprints import OSM_CELL_DEGREES
 
 RESULTS_MANIFEST = "results-manifest.json"
-FILES = ("manifest.json", "manifest.geojson", "ATTRIBUTION.md", "building-index.json", "batch-ledger.jsonl", "survey-state.json")
+FILES = ("manifest.json", "manifest.geojson", "ATTRIBUTION.md", "building-index.json", "batch-ledger.jsonl", "survey-state.json", "sequence-pose.json")
 FOLDERS = ("analysis", "crops", "attributes")
 # A presentation copy (city_analyser.demo) adds its route, its curation and the reference data.
 DEMO_FILES = ("tour.json", "curation.json")

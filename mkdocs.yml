@@ -41,6 +41,7 @@ nav:
   - Design notes:
       - Scaling and attributes (October 2026): scaling-and-attributes.md
       - Deterministic attributes (November 2026): deterministic-attributes.md
+      - Global enrichment (December 2026): global-enrichment.md
 
 markdown_extensions:
   - admonition

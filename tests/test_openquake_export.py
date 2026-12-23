@@ -56,6 +56,14 @@ class TaxonomyShareTests(unittest.TestCase):
         self.assertEqual(taxonomy_shares(None), [("MAT99/L99/H99", 1.0, "abstained")])
         self.assertEqual(taxonomy_shares(payload({"CR": 0.5}, {"LWAL": 0.5}, 4, abstained=("gem_material", "floors")))[0][0], "MAT99/LWAL/H99")
 
+    def test_joint_shares_are_used_instead_of_the_product_of_the_attributes(self):
+        data = payload({"CR": 0.5, "MUR": 0.5}, {"LFINF": 0.5, "LWAL": 0.5}, 5)
+        data["run"] = {"joint": [{"material": "CR", "llrs": "LFINF", "share": 0.5}, {"material": "MUR", "llrs": "LWAL", "share": 0.3},
+                                 {"material": "other", "llrs": "other", "share": 0.2}]}
+
+        self.assertEqual([(taxonomy, round(share, 6)) for taxonomy, share, _ in taxonomy_shares(data)],
+                         [("CR/LFINF/HEX:5", 0.5), ("MUR/LWAL/HEX:5", 0.3), ("MAT99/L99/HEX:5", 0.2)])
+
     def test_unknown_modes_are_rejected(self):
         with self.assertRaises(ValueError):
             taxonomy_shares(None, "median")

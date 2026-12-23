@@ -43,6 +43,7 @@ from .osm_footprints import (
     facade_render_height,
     nearby_buildings,
 )
+from .pose_corrections import pose_correction
 from .pose_search import refine_camera_pose
 from .semantic_segmentation import (
     ANALYSIS_MAX_WIDTH,
@@ -809,7 +810,11 @@ def associate_panorama(
     # Detected instances exclude sky and trees the semantic mask can confuse
     # with facades, which makes a cleaner target for the pose search.
     pose_target = buildings & (instance_map > 0) if instance_map is not None and instance_map.any() else buildings
-    refined_pose = refine_camera_pose(pose_target, features, inputs.latitude, inputs.longitude, inputs.heading, inputs.camera_up)
+    correction = pose_correction(data_root, dataset_id, image)
+    start = correction or (inputs.latitude, inputs.longitude, inputs.heading)
+    refined_pose = refine_camera_pose(pose_target, features, *start, inputs.camera_up)
+    if correction is not None:
+        refined_pose["sequence_correction"] = correction._asdict()
     progress("Associating building masks with OpenStreetMap footprints...")
     diagnostics: list[dict[str, Any]] = []
     projection: dict[str, Any] = {}

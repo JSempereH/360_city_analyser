@@ -6,8 +6,9 @@ load-resisting system with the storey count. With ``taxonomy="distribution"``
 a building whose structure is uncertain is split into one asset per likely
 taxonomy, and each asset's ``number`` is that taxonomy's share of the building,
 so the uncertainty reaches the risk calculation instead of being dropped at the
-top answer. Material and system shares are combined as if independent. Shares
-are what the attributes provider recorded (vote shares of a vision-language
+top answer. A provider that records joint shares of (material, system) is used as
+it is; the others give one distribution per attribute, combined as if independent.
+Shares are what the attributes provider recorded (vote shares of a vision-language
 model are not calibrated probabilities); the score kind is written with every
 asset. Abstentions become the GEM unknown codes (``MAT99``, ``L99``, ``H99``).
 
@@ -26,7 +27,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from shapely.geometry import shape
 
-from .attributes.taxonomy import gem_taxonomy_string
+from .attributes.taxonomy import GEM_LLRS, GEM_MATERIALS, gem_taxonomy_string
 
 NRML_NAMESPACE = "http://openquake.org/xmlns/nrml/0.5"
 ASSETS_FILE = "exposure_assets.csv"
@@ -50,6 +51,21 @@ def _distribution(prediction: Any, unknown: str) -> tuple[dict[str, float], str]
     return {code: score / total for code, score in scores.items()}, str(prediction.get("score_kind") or "unknown")
 
 
+def _joint_shares(payload: dict[str, Any] | None) -> dict[tuple[str, str], float]:
+    """The provider's joint (material, system) shares, normalized; empty when it recorded none.
+
+    Structures outside the library (``other``) keep their mass under the unknown codes.
+    """
+    shares: dict[tuple[str, str], float] = {}
+    for item in ((payload or {}).get("run") or {}).get("joint") or []:
+        if item["share"] > 0:
+            known = item["material"] in GEM_MATERIALS and item["llrs"] in GEM_LLRS
+            pair = (item["material"], item["llrs"]) if known else ("MAT99", "L99")
+            shares[pair] = shares.get(pair, 0.0) + float(item["share"])
+    total = sum(shares.values())
+    return {pair: share / total for pair, share in shares.items()} if total else {}
+
+
 def taxonomy_shares(
     payload: dict[str, Any] | None, mode: str = "distribution", min_share: float = DEFAULT_MIN_SHARE, max_assets: int = DEFAULT_MAX_ASSETS,
 ) -> list[tuple[str, float, str]]:
@@ -62,11 +78,17 @@ def taxonomy_shares(
     floors_prediction: dict[str, Any] = predictions.get("floors") if isinstance(predictions.get("floors"), dict) else {}
     floors = floors_prediction.get("value") if not floors_prediction.get("abstained") else None
     floors = float(floors) if isinstance(floors, (int, float)) and not isinstance(floors, bool) else None
+    joint = _joint_shares(payload)
+    if joint:
+        material_kind = system_kind = str((predictions.get("gem_material") or {}).get("score_kind") or "unknown")
+    else:
+        joint = {(material, system): material_share * system_share
+                 for material, material_share in materials.items() for system, system_share in systems.items()}
     kinds = sorted({kind for kind in (material_kind, system_kind) if kind != "abstained"}) or ["abstained"]
     kind = "+".join(kinds)
     combined = sorted(
-        ((gem_taxonomy_string(None if material == "MAT99" else material, None if system == "L99" else system, floors), material_share * system_share)
-         for material, material_share in materials.items() for system, system_share in systems.items()),
+        ((gem_taxonomy_string(None if material == "MAT99" else material, None if system == "L99" else system, floors), share)
+         for (material, system), share in joint.items()),
         key=lambda item: (-item[1], item[0]),
     )
     kept = combined[:1] if mode == "top" else [item for item in combined if item[1] >= min_share][:max_assets] or combined[:1]
@@ -104,6 +126,7 @@ def exposure_files(
     writer = csv.DictWriter(output, fieldnames=columns, lineterminator="\n")
     writer.writeheader()
     summary: dict[str, Any] = {"buildings": 0, "assets": 0, "split_buildings": 0, "without_location": 0, "without_storeys_or_area": 0, "unknown_structure": 0}
+    sources = {str(source) for row in rows if (source := ((row.get("_payload") or {}).get("run") or {}).get("attribution"))}
     for row in rows:
         longitude, latitude = row.get("centroid_lon"), row.get("centroid_lat")
         if longitude is None or latitude is None:
@@ -132,6 +155,7 @@ def exposure_files(
         f"Buildings of {dataset_id} seen in street-level panoramas; footprints and identifiers from OpenStreetMap; "
         f"structure from the {provider} attributes ({'one asset per likely taxonomy' if mode == 'distribution' else 'most likely taxonomy'}). "
         "Shares are uncalibrated unless the score kind says probability."
+        + "".join(f" Contains {source}." for source in sorted(sources))
     )
     cost_types = (
         f'    <conversions>\n      <costTypes>\n        <costType name="structural" type="aggregated" unit={quoteattr(currency)}/>\n'

@@ -32,6 +32,8 @@ yolo = ["ultralytics>=8.4", "clip @ git+https://github.com/ultralytics/CLIP.git"
 [project.scripts]
 city-analyser-viewer = "city_analyser.local_viewer:main"
 city-analyser-download = "city_analyser.mapillary_street_download:main"
+city-analyser-sequence-pose = "city_analyser.sequence_pose:main"
+city-analyser-enrich = "city_analyser.enrich:main"
 city-analyser-analyze = "city_analyser.batch_analysis:main"
 city-analyser-footprints = "city_analyser.footprint_cli:main"
 city-analyser-models = "city_analyser.download_models:main"

@@ -34,6 +34,11 @@ src/city_analyser/          installable package (import name `city_analyser`)
   footprint_issues.py       review queue from per-panorama footprint diagnostics
   footprint_cli.py          city-analyser-footprints (list, export for JOSM)
   batch_analysis.py         city-analyser-analyze (whole dataset, pipelined, resumable)
+  pose_corrections.py       drive-wide pose corrections (sequence-pose.json), read by the association only
+  sequence_pose.py          city-analyser-sequence-pose: proposes those corrections (experimental, off by default)
+  enrich.py                 city-analyser-enrich: regional prior, calibrated evidence and exports for global models
+  global_contribution.py    evidence records and regional share updates
+  satellite_heights.py      transfer of satellite building heights to OSM footprints (not used by a command yet)
   building_table.py         city-analyser-export: per-building table, views, coverage report, export manifest
   dataset_report.py         report.html: the printable dataset report the export writes
   openquake_export.py       OpenQuake exposure model (NRML 0.5 and asset CSV) from the building table
@@ -165,7 +170,7 @@ Model input views are sampled bilinearly on the inference device (`panorama_geom
 
 Panorama analysis metadata also lists `visual_instances` (detector score, views, naming mode and OSM IDs per instance), and each building lists the instances that carry it. The instance PNG is hashed like the other masks and is optional in the contract, so analyses without the instance stage stay valid.
 
-Panorama analysis metadata records one input fingerprint over the panorama bytes, recorded GPS and heading, SfM payload, model request and projection settings. Both PNG masks have recorded hashes and dimensions. The masks are atomically replaced first and metadata is published last, so an interrupted run cannot validate a mixed generation. `load_analysis` rejects the current artifacts whenever any of these checks fails; older versions are recalculated rather than migrated.
+Panorama analysis metadata records one input fingerprint over the panorama bytes, recorded GPS and heading, the drive-wide pose correction if one is enabled, SfM payload, model request and projection settings. Both PNG masks have recorded hashes and dimensions. The masks are atomically replaced first and metadata is published last, so an interrupted run cannot validate a mixed generation. `load_analysis` rejects the current artifacts whenever any of these checks fails; older versions are recalculated rather than migrated.
 
 Questions asked per building rather than per panorama (which panoramas show `way/123`, the footprint review queue) are answered from `analysis_index`, a SQLite file at `<dataset>/analysis-index.sqlite` derived from the analysis JSON. Every query first checks each file's size and modification time and re-reads only what changed, so files replaced or rewritten in place are picked up; the index is never a source of truth, and when it cannot be opened the callers fall back to reading the JSON files.
 

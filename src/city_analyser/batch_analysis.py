@@ -50,6 +50,7 @@ from .building_index import (
 from .datasets import dataset_manifest
 from .image_quality import panorama_quality, quality_thresholds
 from .osm_footprints import nearby_buildings
+from .pose_corrections import image_fingerprint, pose_correction
 from .run_ledger import (
     DONE,
     FAILED,
@@ -180,7 +181,12 @@ def analyze_dataset(
     configuration: dict[str, Any] = perception_configuration() if perception_only else analysis_configuration()
     if skip_low_quality:
         configuration = {**configuration, "skip_low_quality": quality_thresholds()}
-    fingerprint = settings_fingerprint(stage, configuration)
+    settings = settings_fingerprint(stage, configuration)
+
+    def fingerprint_of(image: dict[str, Any]) -> str:
+        # The model stages do not depend on the pose; the association does.
+        return settings if perception_only else image_fingerprint(settings, pose_correction(data_root, dataset_id, image))
+
     ledger = RunLedger(ledger_path(data_root, dataset_id))
     candidates = [image for image in dataset_manifest(data_root, dataset_id)["images"] if isinstance(image, dict) and image.get("local_file")]
     if image_ids is not None:
@@ -199,6 +205,7 @@ def analyze_dataset(
             images.append(image)  # reported with its real error when its turn comes
             continue
         entry = ledger.get(stage, image_id)
+        fingerprint = fingerprint_of(image)
         if not force and entry is not None and entry.get("settings") == fingerprint and entry.get("size") == signature["size"] and entry.get("mtime_ns") == signature["mtime_ns"]:
             if entry["status"] == SKIPPED or (entry["status"] == FAILED and not retry_failed and ledger.total_failures(stage, image_id) >= MAX_TOTAL_ATTEMPTS):
                 already_resolved += 1
@@ -232,6 +239,7 @@ def analyze_dataset(
             signature = file_signature(data_root / dataset_id / str(image["local_file"]))
         except OSError:
             signature = None
+        fingerprint = fingerprint_of(image)
         with state_lock:
             if error is None:
                 ledger.record(stage, image_id, DONE, fingerprint, signature, seconds=row.get("perceive_s", 0) + row.get("associate_s", 0), buildings=row.get("buildings"))

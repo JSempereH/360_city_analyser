@@ -42,7 +42,7 @@ def _projected(analysis: dict, image: dict, building_id: str, width: int, height
 
     pose = analysis.get("refined_pose") or {}
     longitude, latitude = panorama_coordinates(image)
-    heading = pose["heading_degrees"] if pose.get("accepted") else float(image["computed_compass_angle_deg"])
+    heading = float(pose.get("heading_degrees", image["computed_compass_angle_deg"]))
     camera = (pose.get("latitude", latitude), pose.get("longitude", longitude))
     features = nearby_buildings(latitude, longitude)
     owners, _, candidates, _ = render_facade_owners(features, camera[0], camera[1], heading, width, height, camera_up_vector(analysis.get("camera_up")))
@@ -270,7 +270,7 @@ def main() -> None:
             if args.full:
                 analysis = analyses[view["image"]]
                 pose = analysis.get("refined_pose") or {}
-                heading = pose["heading_degrees"] if pose.get("accepted") else float(manifest[view["image"]]["computed_compass_angle_deg"])
+                heading = float(pose.get("heading_degrees", manifest[view["image"]]["computed_compass_angle_deg"]))
                 from city_analyser.multi_view_analysis import panorama_coordinates
                 from city_analyser.osm_footprints import nearby_buildings
 

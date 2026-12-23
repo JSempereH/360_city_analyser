@@ -39,6 +39,7 @@ from .building_inspection.ranking import view_score
 from .dataset_report import render_report, report_data
 from .datasets import dataset_manifest
 from .openquake_export import exposure_files
+from .pose_corrections import image_fingerprint, pose_correction
 from .run_ledger import RunLedger, file_signature, ledger_path, settings_fingerprint
 
 EXPORT_SCHEMA_VERSION = 1
@@ -80,7 +81,7 @@ def _current_analyses(
     images); anything else, or everything with ``verify``, is validated from the artifacts.
     """
     ledger = RunLedger(ledger_path(data_root, dataset_id))
-    fingerprint = settings_fingerprint("analysis", analysis_configuration())
+    settings = settings_fingerprint("analysis", analysis_configuration())
     found, counts = [], {"analyzed_current": 0, "not_analyzed": 0, "stale_or_invalid": 0}
     for image in images:
         image_id = str(image["id"])
@@ -96,6 +97,7 @@ def _current_analyses(
         except (json.JSONDecodeError, OSError):
             counts["stale_or_invalid"] += 1
             continue
+        fingerprint = image_fingerprint(settings, pose_correction(data_root, dataset_id, image))
         trusted = not verify and isinstance(analysis, dict) and analysis.get("version") == ANALYSIS_VERSION and ledger.is_done("analysis", image_id, fingerprint, signature)
         if not trusted and (not isinstance(analysis, dict) or load_analysis(data_root, dataset_id, image_id, image) is None):
             counts["stale_or_invalid"] += 1

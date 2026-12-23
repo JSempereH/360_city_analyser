@@ -28,6 +28,9 @@ from .taxonomy import (
 )
 
 CARD_VERSION = 2
+# Regional statistics and what is derived from them (city-analyser-enrich) say what is common around a building, not
+# what was observed on it. They never fill a card or the merged export; --provider names them explicitly.
+REGIONAL_PROVIDERS = frozenset({"gem-regional-prior", "gem-prior-calibrated"})
 MAX_ALTERNATIVES = 2
 MAX_OBSERVATIONS = 3
 # The Sede Electrónica del Catastro page of a parcel (the first 14 characters of its reference).
@@ -130,7 +133,8 @@ def _load(directory: Path, building_id: str) -> list[tuple[float, dict[str, Any]
             modified = path.stat().st_mtime
         except (OSError, json.JSONDecodeError):
             continue
-        if isinstance(payload, dict) and (payload.get("building") or {}).get("id") == building_id and isinstance(payload.get("predictions"), dict):
+        if isinstance(payload, dict) and (payload.get("building") or {}).get("id") == building_id and isinstance(payload.get("predictions"), dict) \
+                and payload.get("provider") not in REGIONAL_PROVIDERS:
             payloads.append((modified, payload))
     return payloads
 

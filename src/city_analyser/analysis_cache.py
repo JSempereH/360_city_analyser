@@ -10,6 +10,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .pose_corrections import pose_correction
+
 # Read once at import, while the process is still single-threaded: os.umask can only be read by setting it.
 _UMASK = os.umask(0)
 os.umask(_UMASK)
@@ -96,6 +98,7 @@ def analysis_input_sha256(
     if not image_path.is_file() or not image_path.is_relative_to(dataset_dir):
         raise ValueError("The panorama image is unavailable.")
     image_id = str(image.get("id", ""))
+    correction = pose_correction(data_root, dataset_id, image)
     return canonical_json_sha256({
         "image_id": image_id,
         "local_file": local_file,
@@ -105,6 +108,7 @@ def analysis_input_sha256(
         "camera_up": image.get("camera_up"),
         "sfm_input_sha256": sfm_input_sha256(data_root, dataset_id, image_id),
         "configuration": configuration,
+        **({"sequence_pose": list(correction)} if correction is not None else {}),
     })
 
 

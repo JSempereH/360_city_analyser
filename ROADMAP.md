@@ -7,9 +7,9 @@ Make the panorama-to-OSM building pipeline reliable across varied cities, camera
 The roadmap keeps these invariants:
 
 - OpenStreetMap is the only building-footprint source.
-- Original Mapillary GPS controls visible camera positions and navigation.
-- Refined poses are internal to image-to-footprint association.
-- SfM supplies optional depth evidence and never moves the displayed capture track.
+- The position computed by the imagery platform (its original GPS where it computed none) controls visible camera positions and navigation. The manifest keeps the original GPS next to it, and nothing in this project rewrites either.
+- Refined poses, per panorama or per drive, are internal to image-to-footprint association.
+- This project's own SfM supplies optional depth evidence and never moves the displayed capture track.
 - Reports are deterministic and do not run an LLM or GEM classifier.
 - Building attributes from a vision-language model are a separate output: they carry their crops and the model's observations, abstain when views disagree, and are uncalibrated until scored against labeled data.
 - Pre-production analysis artifacts are recalculated rather than migrated.
@@ -224,5 +224,5 @@ A first separation benchmark exists (`evaluation/`, 8 panoramas, 52 buildings) a
 
 - Presenting GEM attributes from a vision-language model as calibrated or surveyed data before they beat the tag prior and the majority class on labeled buildings (they are produced, shown with their evidence and abstentions, and kept out of reports).
 - Silent fusion of non-OSM building footprints.
-- Using SfM coordinates for visible navigation.
+- Using this project's SfM coordinates for visible navigation.
 - Claims of universal city support based only on synthetic tests or a single-city demo.

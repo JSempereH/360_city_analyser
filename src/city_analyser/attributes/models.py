@@ -10,8 +10,9 @@ from .taxonomy import TAXONOMY_VERSION
 # What the numbers of a categorical prediction mean. Only "probability" may be
 # read as one, and only after calibration; "vote_share" is a normalized count
 # of per-view answers; "tag" is a human-entered OSM value and "review" a
-# reviewer's decision in this project (all mass on one class).
-SCORE_KINDS = ("probability", "vote_share", "tag", "review")
+# reviewer's decision in this project (all mass on one class); "prior_share" is how
+# common a class is among similar buildings of the region, not what this one shows.
+SCORE_KINDS = ("probability", "vote_share", "tag", "review", "prior_share")
 
 
 @dataclass(frozen=True, slots=True)

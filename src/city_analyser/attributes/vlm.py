@@ -312,7 +312,9 @@ class VLMProvider:
             )
         for attribute in ("floors", "construction_year"):
             predictions[attribute] = fuse_numeric(attribute, [(answer[attribute], crop.weight) for answer, crop in answers], self.name, min_views=self.min_views)
-        run = {"prompt_version": PROMPT_VERSION, "guidance_version": GUIDANCE_VERSION, "inputs_sha256": inputs_fingerprint(self.name, crops)}
+        run = {"prompt_version": PROMPT_VERSION, "guidance_version": GUIDANCE_VERSION,
+               # Regions whose construction history was in the prompt: such an answer already contains a regional prior.
+               "guidance_regions": sorted({crop.region for crop in crops if crop.region}), "inputs_sha256": inputs_fingerprint(self.name, crops)}
         return BuildingAttributes(building_id, self.name, predictions, evidence, run=run)
 
 
