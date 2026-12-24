@@ -38,6 +38,7 @@ from .building_inspection.models import RANKING_FORMULA_VERSION
 from .building_inspection.ranking import view_score
 from .dataset_report import render_report, report_data
 from .datasets import dataset_manifest
+from .image_sources import imagery_credit
 from .openquake_export import exposure_files
 from .pose_corrections import image_fingerprint, pose_correction
 from .run_ledger import RunLedger, file_signature, ledger_path, settings_fingerprint
@@ -47,8 +48,8 @@ EXPORT_SCHEMA_VERSION = 1
 # building fills at least this share of the panorama. Unvalidated: reported with the export.
 DEFAULT_MIN_OBSERVED_FRACTION = 0.005
 ATTRIBUTION = (
-    "Footprints and identifiers: OpenStreetMap contributors, ODbL 1.0. Imagery-derived values: Mapillary contributors, "
-    "CC BY-SA 4.0. Derived databases may carry share-alike obligations; check both licenses before redistributing."
+    "Footprints and identifiers: OpenStreetMap contributors, ODbL 1.0. Imagery-derived values: {imagery}. "
+    "Derived databases may carry share-alike obligations; check both licenses before redistributing."
 )
 ROW_COLUMNS = (
     "building_id", "osm_type", "osm_id", "parent_osm_id", "centroid_lon", "centroid_lat", "osm_version", "footprint_correction_revision",
@@ -351,7 +352,7 @@ def export_buildings(
         "inputs_sha256": hashlib.sha256("\n".join(sorted(f"{image['id']}:{digest}" for image, _, digest in analyses)).encode("ascii")).hexdigest(),
         "files": {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in written},
         "usable_view_threshold": {"min_observed_fraction": min_observed_fraction, "excludes_flagged_quality": True},
-        "attribution": ATTRIBUTION,
+        "attribution": ATTRIBUTION.format(imagery=imagery_credit(images)),
         **({"openquake_exposure": exposure_summary} if exposure_summary is not None else {}),
     }
     atomic_write_json(output / "export-manifest.json", manifest)

@@ -23,6 +23,7 @@ from PIL import Image
 from ..analysis_cache import atomic_write_bytes
 from ..building_analysis import ANALYSIS_VERSION, panorama_analysis_files
 from ..datasets import dataset_manifest
+from ..image_sources import imagery_credit
 from ..panorama_geometry import perspective_rays, sample_rays
 from .evidence import BuildingEvidenceNotFound, collect_building_evidence
 from .models import RANKING_FORMULA_VERSION, RankedView
@@ -88,7 +89,7 @@ def _render(panorama: Any, id_mask: Any, view: RankedView, size: int, mask_other
     return output.getvalue()
 
 
-def _sidecar(dataset_id: str, building_id: str, view: RankedView, file_name: str, digest: str, size: int, mask_others: bool) -> dict[str, Any]:
+def _sidecar(dataset_id: str, building_id: str, view: RankedView, file_name: str, digest: str, size: int, mask_others: bool, credit: str) -> dict[str, Any]:
     evidence = view.evidence
     return {
         "schema_version": CROP_SCHEMA_VERSION,
@@ -99,7 +100,7 @@ def _sidecar(dataset_id: str, building_id: str, view: RankedView, file_name: str
             "dataset": dataset_id, "image_id": evidence.image_id, "source_page": evidence.source_page,
             "captured_at_ms": evidence.captured_at_ms, "panorama_sha256": evidence.panorama_sha256,
             "id_mask_sha256": evidence.id_mask_sha256, "analysis_sha256": evidence.analysis_sha256,
-            "attribution": "Mapillary contributors, CC BY-SA 4.0; see the dataset's ATTRIBUTION.md",
+            "attribution": f"{credit}; see the dataset's ATTRIBUTION.md",
         },
         "view": {"yaw_deg": evidence.yaw_deg, "pitch_deg": evidence.pitch_deg, "fov_deg": evidence.fov_deg, "framing_basis": "observed_mask_bounds"},
         "evidence": {
@@ -166,6 +167,7 @@ def export_building_crops(
         tasks.extend((building_id, view) for view in views[:per_building])
     # One panorama decode serves every crop taken from it.
     tasks.sort(key=lambda item: (item[1].evidence.image_id, item[0]))
+    records = {str(image["id"]): image for image in manifest["images"] if isinstance(image, dict) and "id" in image}
     written = 0
     kept: dict[str, set[str]] = {building_id: set() for building_id in wanted}
     loaded_id, panorama, id_mask = None, None, None
@@ -180,7 +182,7 @@ def export_building_crops(
         directory = crops_directory(dataset_dir, building_id)
         name = f"crop-{view.rank:02d}-{view.evidence.image_id}.jpg"
         atomic_write_bytes(directory / name, content)
-        sidecar = _sidecar(dataset_id, building_id, view, name, hashlib.sha256(content).hexdigest(), size, mask_others)
+        sidecar = _sidecar(dataset_id, building_id, view, name, hashlib.sha256(content).hexdigest(), size, mask_others, imagery_credit([records[view.evidence.image_id]]))
         atomic_write_bytes((directory / name).with_suffix(".json"), (json.dumps(sidecar, indent=2) + "\n").encode("utf-8"))
         kept[building_id].update((name, Path(name).with_suffix(".json").name))
         written += 1

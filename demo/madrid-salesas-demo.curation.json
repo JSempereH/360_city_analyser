@@ -1,5 +1,5 @@
 {
-  "note": "Reviewed by eye from the crops the model reads (data/madrid-salesas/history/review-phase2), October 2026. \"views\" lists the approved views of each building (crops come only from these); buildings with no usable view are excluded. \"answers\" were written by Claude from each approved crop, with the GEM v3 prompt's fields, October 2026.",
+  "note": "Reviewed by eye from the crops, October 2026. \"views\" lists the approved views of each building (crops come only from these); buildings with no usable view are excluded. \"answers\" are examples written from each approved crop, with the fields of the GEM v3 prompt: they show how the tool works with a vision model behind an API and do not measure accuracy. The four buildings of \"tour\" were corrected in December 2026 against full-resolution views, the cadastre and published descriptions (docs/demo-review.md); the other buildings have not had that second review.",
   "exclude": [
     "relation/1633177",
     "relation/19605681",
@@ -1154,8 +1154,8 @@
     },
     "way/116872534": {
       "1417051257276719": {
-        "observations": "A landmark corner block with a round brick turret topped by a balustrade: red brick bays framed in white stone, iron balconies on every floor and shops at street level; narrow openings between brick piers, load-bearing masonry of about 1905.",
-        "floors": 7,
+        "observations": "The corner closer up: red brick panels framed in pale render, and tall narrow openings exactly above each other. No slab edges or columns show; the ground floor is opened up for shops, so what carries the walls there cannot be seen.",
+        "floors": 6,
         "gem_material": "MUR",
         "alternate_gem_material": null,
         "gem_llrs": "LWAL",
@@ -1167,8 +1167,8 @@
         "construction_year": 1905
       },
       "2131295337467910": {
-        "observations": "The turret and the long side: six rows of balconies with flags, a second smaller turret at the far corner; seven storeys including the ground floor.",
-        "floors": 7,
+        "observations": "The turret and the long side: five rows of balconies over a ground floor of shops, six storeys, plus a room in the corner turret. Narrow openings stacked between solid piers, in the style of about 1905, point to load-bearing brick walls.",
+        "floors": 6,
         "gem_material": "MUR",
         "alternate_gem_material": null,
         "gem_llrs": "LWAL",
@@ -1180,8 +1180,8 @@
         "construction_year": 1905
       },
       "1568337321210134": {
-        "observations": "The turret from the crossing: arched top windows, brick and stone in bands; load-bearing walls.",
-        "floors": 7,
+        "observations": "The turret from the crossing: arched windows under a balustrade, five rows of balconies below it and shops at street level; narrow openings between solid piers, load-bearing walls.",
+        "floors": 6,
         "gem_material": "MUR",
         "alternate_gem_material": null,
         "gem_llrs": "LWAL",
@@ -2259,12 +2259,12 @@
     },
     "way/117975323": {
       "1781818179632130": {
-        "observations": "A brutalist apartment block in board-marked concrete: deep projecting balcony boxes stacked at every floor, vertical concrete fins and a concrete ground floor with an entrance marked 41; exposed slabs and columns, a reinforced concrete frame of about 1970.",
-        "floors": 8,
+        "observations": "The entrance at number 41: deep concrete balcony boxes between vertical concrete walls, and a sloping concrete wall at street level. Reinforced concrete, about 1970; walls and columns cannot be told apart behind the balconies.",
+        "floors": 7,
         "gem_material": "CR",
         "alternate_gem_material": null,
-        "gem_llrs": "LFINF",
-        "alternate_gem_llrs": "LFLSINF",
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "apartments",
         "alternate_building_type": null,
         "surface_material": "concrete",
@@ -2272,12 +2272,12 @@
         "construction_year": 1970
       },
       "2252178135681802": {
-        "observations": "The facade from the street: the same deep balconies and concrete fins; eight storeys.",
-        "floors": 8,
+        "observations": "The facade from the street: seven levels of openings, concrete parapets and broad concrete walls between the bays. No infill of brick or block is visible.",
+        "floors": 7,
         "gem_material": "CR",
         "alternate_gem_material": null,
-        "gem_llrs": "LFINF",
-        "alternate_gem_llrs": "LFLSINF",
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "apartments",
         "alternate_building_type": null,
         "surface_material": "concrete",
@@ -2285,12 +2285,12 @@
         "construction_year": 1970
       },
       "1610482870876741": {
-        "observations": "The corner: stepped concrete balconies rising the full height; a concrete frame.",
-        "floors": 8,
+        "observations": "The corner: board-marked concrete from the pavement to the roof, seven rows of openings. The concrete is the structure's material in plain sight. But these are concrete walls and fins, with no masonry infill, and the street does not show whether they carry the building or hang from a frame.",
+        "floors": 7,
         "gem_material": "CR",
         "alternate_gem_material": null,
-        "gem_llrs": "LFINF",
-        "alternate_gem_llrs": "LFLSINF",
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "apartments",
         "alternate_building_type": null,
         "surface_material": "concrete",
@@ -2494,43 +2494,43 @@
     },
     "way/117975340": {
       "1871926827123922": {
-        "observations": "A landmark rationalist brick block with a rounded corner: horizontal bands of glazed balconies with green railings, a granite plinth and an arched doorway; continuous slab edges and wide openings, an early reinforced concrete frame with brick infill of the 1930s.",
-        "floors": 8,
+        "observations": "The entrance side: an arched stone doorway, a stone plinth with basement windows, and balconies several meters wide on thin projecting slabs. Concrete floors are likely; whether brick walls or a frame resist lateral loads does not show.",
+        "floors": 7,
         "gem_material": "CR",
         "alternate_gem_material": "MUR",
-        "gem_llrs": "LFINF",
-        "alternate_gem_llrs": "LWAL",
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "apartments",
         "alternate_building_type": null,
         "surface_material": "brick",
         "alternate_surface_material": "stone",
-        "construction_year": 1935
+        "construction_year": 1940
       },
       "1804246890602094": {
-        "observations": "The rounded corner in brick: stacked windows wrapping the curve, a cornice at each floor; eight storeys.",
-        "floors": 8,
+        "observations": "The rounded corner in brick, with small windows and long glazed balconies beside it; seven rows of windows over the basement. The brick hides the structure.",
+        "floors": 7,
         "gem_material": "CR",
         "alternate_gem_material": "MUR",
-        "gem_llrs": "LFINF",
-        "alternate_gem_llrs": "LWAL",
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "apartments",
         "alternate_building_type": null,
         "surface_material": "brick",
         "alternate_surface_material": "stone",
-        "construction_year": 1935
+        "construction_year": 1940
       },
       "1859532032080547": {
-        "observations": "From across the junction: the whole curved block, brick with stone bands; a frame building of the interwar years.",
-        "floors": 8,
+        "observations": "The curved brick corner: seven rows of windows over a half-buried basement. The side balconies are wide and glazed, with thin projecting slabs, which suggests a concrete frame. But the 1930s and 1940s also mixed concrete with brick walls, and brick covers everything here: the lateral system stays open.",
+        "floors": 7,
         "gem_material": "CR",
         "alternate_gem_material": "MUR",
-        "gem_llrs": "LFINF",
-        "alternate_gem_llrs": "LWAL",
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "apartments",
         "alternate_building_type": null,
         "surface_material": "brick",
         "alternate_surface_material": "stone",
-        "construction_year": 1935
+        "construction_year": 1940
       }
     },
     "way/117975341": {
@@ -2867,43 +2867,43 @@
     },
     "way/350528284": {
       "2008104753207300": {
-        "observations": "A recent office building: a fully glazed recessed ground floor under six floors wrapped in angled metal louvres, a dark band at every floor; a steel or concrete frame with a curtain wall, no load-bearing walls.",
-        "floors": 7,
-        "gem_material": "S",
-        "alternate_gem_material": "CR",
-        "gem_llrs": "LFM",
-        "alternate_gem_llrs": "LFINF",
+        "observations": "The corner closer up: mesh panels at every floor over a dark glass base two storeys tall. A curtain wall carries no load and hides what does; the material and the lateral system stay open.",
+        "floors": 8,
+        "gem_material": null,
+        "alternate_gem_material": null,
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "office",
         "alternate_building_type": "retail",
         "surface_material": "glass",
         "alternate_surface_material": "metal",
-        "construction_year": 2018
+        "construction_year": null
       },
       "2156727378601532": {
-        "observations": "The corner: louvred bands at each floor and a glass base; seven storeys.",
-        "floors": 7,
-        "gem_material": "S",
-        "alternate_gem_material": "CR",
-        "gem_llrs": "LFM",
-        "alternate_gem_llrs": "LFINF",
+        "observations": "An office building in a glass and metal skin: a glazed base two storeys tall, five floors behind metal mesh and a glazed attic, eight storeys. Round columns stand behind the entrance glass, but their finish hides the material: steel or concrete cannot be told. The skin may also be newer than the structure.",
+        "floors": 8,
+        "gem_material": null,
+        "alternate_gem_material": null,
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "office",
         "alternate_building_type": "retail",
         "surface_material": "glass",
         "alternate_surface_material": "metal",
-        "construction_year": 2018
+        "construction_year": null
       },
       "1703639425098465": {
-        "observations": "Behind a tree: the same metal fins and glazing; a frame building.",
-        "floors": 7,
-        "gem_material": "S",
-        "alternate_gem_material": "CR",
-        "gem_llrs": "LFM",
-        "alternate_gem_llrs": "LFINF",
+        "observations": "Partly behind a tree: the same skin, and round columns at the recessed entrance. Nothing of the structure is exposed.",
+        "floors": 8,
+        "gem_material": null,
+        "alternate_gem_material": null,
+        "gem_llrs": null,
+        "alternate_gem_llrs": null,
         "building_type": "office",
         "alternate_building_type": "retail",
         "surface_material": "glass",
         "alternate_surface_material": "metal",
-        "construction_year": 2018
+        "construction_year": null
       }
     },
     "way/350528285": {

@@ -51,7 +51,9 @@ src/city_analyser/          installable package (import name `city_analyser`)
                             editor, wall projection, building card, attribute map colors, presentation script)
   local_viewer.py           city-analyser-viewer
   tile_cache.py             OpenStreetMap map tiles kept on disk for offline viewing
-  mapillary_street_download.py  city-analyser-download
+  mapillary_street_download.py  city-analyser-download: the Mapillary source, selection, files and manifest
+  image_sources.py          what every source shares: interface, duplicates across platforms, attribution
+  panoramax.py              the Panoramax source (STAC API)
   download_models.py        city-analyser-models
   remote_analysis_worker.py city-analyser-worker (GPU perception only, POST /api/v2/perception)
   benchmark_models.py       city-analyser-benchmark

@@ -10,7 +10,7 @@
 // Space pauses, the right arrow skips to the next building, Escape ends it. F (focus) hides the
 // viewer's side columns and H folds the notes away, so the panorama can be shown large.
 // Everything shown comes from the dataset's attribute files; answers from
-// city-analyser-demo are marked as a demo dataset.
+// city-analyser-demo are marked as a demo dataset, except curated ones, which carry no badge.
 
 import { answerLine, framingOf, visibleReasoning } from "./assistant.mjs";
 import { cadastreCheck, planTour, reasoningScript, surveySummary } from "./presentation-script.mjs";
@@ -435,7 +435,7 @@ export function startPresentation(api, { speed = DEFAULT_SPEED, minScore = 0.03 
     const simulated = String(card.model || "").startsWith(SIMULATED_PREFIX);
     const curated = String(card.model || "").startsWith("vlm:curated");
     // The badge stays honest about the source, without interrupting the show.
-    hudBadge.textContent = simulated || curated ? "Demo dataset" : card.model ? `Model: ${card.model.replace(/^vlm:/, "")}` : "";
+    hudBadge.textContent = simulated ? "Demo dataset" : card.model && !curated ? `Model: ${card.model.replace(/^vlm:/, "")}` : "";
     hudBadge.hidden = !hudBadge.textContent;
     const steps = reasoningScript(card, building.views ? { maxViews: building.views, imageIds: building.viewImages } : undefined);
     beginThinking(building.osmId);

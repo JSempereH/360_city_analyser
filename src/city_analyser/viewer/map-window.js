@@ -153,7 +153,7 @@ async function applyState(state) {
   if (camera) camera.remove();
   camera = window.L.circleMarker([latitude, longitude], {
     color: "#fff", fillColor: "#d95f3d", fillOpacity: 0.85, radius: 8, weight: 2,
-  }).addTo(map).bindTooltip("Mapillary panorama position", { direction: "top" });
+  }).addTo(map).bindTooltip("Panorama position", { direction: "top" });
   const recordedHeading = Number.isFinite(image.computed_compass_angle_deg) ? image.computed_compass_angle_deg : null;
   if (recordedHeading === null) {
     view.clearLayers();

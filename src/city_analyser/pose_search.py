@@ -111,7 +111,7 @@ def refine_camera_pose(
     buildings: Any, features: list[dict[str, Any]], camera_latitude: float, camera_longitude: float, heading_degrees: float,
     camera_up: tuple[float, float, float] | None = None,
 ) -> dict[str, Any]:
-    """Refine noisy Mapillary GPS/heading only when facade evidence clearly agrees."""
+    """Refine a noisy recorded position and heading only when facade evidence clearly agrees."""
     full_scene = facade_geometry.build_scene(features, camera_latitude, camera_longitude)
     blocking = np.array([not is_overhead(feature.get("properties", {})) for feature in features], dtype=bool)
     repair = facade_geometry.free_space_offset(full_scene, blocking, GPS_REPAIR_CLEARANCE_M, GPS_REPAIR_MAXIMUM_SHIFT_M)

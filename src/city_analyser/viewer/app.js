@@ -75,6 +75,7 @@ const elements = {
   mapillaryDrawAoiButton: document.querySelector("#mapillary-draw-aoi-button"),
   mapillaryDownloadButton: document.querySelector("#mapillary-download-button"),
   mapillaryDownloadAllButton: document.querySelector("#mapillary-download-all-button"),
+  imagerySource: document.querySelector("#imagery-source"),
   mapillaryImageSize: document.querySelector("#mapillary-image-size"),
   mapillaryDialog: document.querySelector("#mapillary-dialog"),
   mapillaryResultList: document.querySelector("#mapillary-result-list"),
@@ -1043,19 +1044,31 @@ async function loadAnalysisBackend() {
   if (typeof backend.label === "string" && backend.label) analysisBackend = backend;
   elements.analyzeBuildingsButton.textContent = analysisButtonLabel();
   elements.analyzeBuildingsButton.title = `Analyze this panorama first, then combine up to six nearby views in the background on the ${analysisBackend.label}.`;
-  elements.refineNearbyPosesButton.title = "Optionally triangulate sparse facade depth with multi-view SfM. Visible positions remain on Mapillary GPS.";
+  elements.refineNearbyPosesButton.title = "Optionally triangulate sparse facade depth with multi-view SfM. Visible positions remain on the recorded ones.";
 }
 
 function setBuildingAnalysisRunning(running) {
   setActivity(elements.buildingStatus, running);
 }
 
+const HEADING_SOURCES = {
+  recorded: "Written in the photo by the camera or its app",
+  platform_computed: "Computed by the platform from the images",
+  platform_estimated: "Estimated by the platform from the direction of travel",
+  estimated_from_sequence: "Estimated from the direction of travel",
+};
+
 function updateMetadata(image) {
   const heading = image.computed_compass_angle_deg;
   elements.capturedAt.textContent = formatDate(image.captured_at_ms);
   elements.coordinates.textContent = coordinateLabel(image);
   elements.heading.textContent = Number.isFinite(heading) ? `${heading.toFixed(1)}°` : "No heading";
+  elements.heading.title = HEADING_SOURCES[image.heading_source] || "";
+  if (image.heading_source === "platform_estimated" || image.heading_source === "estimated_from_sequence") elements.heading.textContent += " (estimated)";
   elements.creator.textContent = image.creator?.username || image.creator?.id || "Unknown";
+  if (image.source === "panoramax" && image.license) elements.creator.textContent += `, ${image.license}`;
+  elements.creator.title = image.license || "";
+  elements.sourceLink.textContent = `View on ${image.source === "panoramax" ? "Panoramax" : "Mapillary"}`;
   elements.sourceLink.href = image.source_page || "#";
   elements.sourceLink.hidden = !image.source_page;
   elements.metadata.hidden = false;
@@ -1158,7 +1171,7 @@ function initializeMapillaryAoiMap() {
     const hasArea = bounds.getNorth() !== bounds.getSouth() && bounds.getEast() !== bounds.getWest();
     elements.mapillarySearchButton.disabled = !hasArea;
     elements.mapillaryClearAoiButton.disabled = !hasArea;
-    elements.mapillarySearchStatus.textContent = hasArea ? "AOI ready to query Mapillary." : "The AOI must have an area.";
+    elements.mapillarySearchStatus.textContent = hasArea ? "AOI ready to search." : "The AOI must have an area.";
     setDrawing(false);
   };
   mapillaryAoiMap.on("mousedown touchstart", startAoi);
@@ -1237,8 +1250,23 @@ function updateMapillaryDownloadControls() {
     : "Select displayed";
 }
 
+function imagerySourceLabel() {
+  return elements.imagerySource.selectedOptions[0].textContent;
+}
+
+function changeImagerySource() {
+  // Results and selection belong to the source they came from.
+  renderMapillarySearchResults([]);
+  mapillarySearchBbox = null;
+  const panoramax = elements.imagerySource.value === "panoramax";
+  for (const option of elements.mapillaryImageSize.options) option.disabled = panoramax && ["256", "1024"].includes(option.value);
+  if (elements.mapillaryImageSize.selectedOptions[0].disabled) elements.mapillaryImageSize.value = "auto";
+  elements.mapillaryDatasetName.value = suggestedMapillaryDatasetName();
+  elements.mapillarySearchStatus.textContent = aoiRectangle ? "AOI ready to search." : "Draw an AOI to begin.";
+}
+
 function suggestedMapillaryDatasetName() {
-  return `mapillary-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).toLowerCase()}`;
+  return `${elements.imagerySource.value}-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13).toLowerCase()}`;
 }
 
 async function searchMapillaryAoi() {
@@ -1246,10 +1274,10 @@ async function searchMapillaryAoi() {
   const bounds = aoiRectangle.getBounds();
   const bbox = [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()];
   elements.mapillarySearchButton.disabled = true;
-  elements.mapillarySearchStatus.textContent = "Querying Mapillary...";
+  elements.mapillarySearchStatus.textContent = `Querying ${imagerySourceLabel()}...`;
   setActivity(elements.mapillarySearchStatus, true);
   try {
-    const response = await fetch("/api/mapillary/search", {
+    const response = await fetch(`/api/${elements.imagerySource.value}/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ bbox }),
@@ -1260,16 +1288,16 @@ async function searchMapillaryAoi() {
       result = JSON.parse(body);
     } catch {
       if (response.status === 501) {
-        throw new Error("The running server does not include Mapillary search. Stop it and run uv run city-analyser-viewer again.");
+        throw new Error("The running server does not include this search. Stop it and run uv run city-analyser-viewer again.");
       }
     throw new Error(`The server returned an invalid response (${response.status}).`);
     }
-    if (!response.ok) throw new Error(result.error || `Mapillary did not respond (${response.status}).`);
+    if (!response.ok) throw new Error(result.error || `${imagerySourceLabel()} did not respond (${response.status}).`);
     mapillarySearchBbox = bbox;
     renderMapillarySearchResults(result.panoramas);
     const displayed = mapillarySearchResults.length;
     elements.mapillarySearchStatus.textContent = result.panoramas_found
-      ? `${result.panoramas_found.toLocaleString()} 360 panoramas found. Showing ${displayed} for selection; download all to fetch every result${result.truncated ? "; Mapillary returned the city-scale limit, so further coverage may exist." : ""}.`
+      ? `${result.panoramas_found.toLocaleString()} 360 panoramas found. Showing ${displayed} for selection; download all to fetch every result${result.truncated ? "; the search returned the city-scale limit, so further coverage may exist." : ""}.`
       : "No 360 panoramas were found in this AOI.";
   } catch (error) {
     elements.mapillarySearchStatus.textContent = `Search could not complete: ${error.message}`;
@@ -1286,13 +1314,13 @@ async function downloadMapillaryPanoramas(imageIds, allResults = false) {
     elements.mapillarySearchStatus.textContent = "Enter a name for the new dataset.";
     return;
   }
-  if (allResults && !window.confirm("Download every Mapillary panorama in this AOI, not only the displayed or selected items? This can require substantial disk space and take a long time.")) return;
+  if (allResults && !window.confirm("Download every panorama in this AOI, not only the displayed or selected items? This can require substantial disk space and take a long time.")) return;
   elements.mapillaryDownloadButton.disabled = true;
   elements.mapillaryDownloadAllButton.disabled = true;
-  elements.mapillarySearchStatus.textContent = allResults ? "Downloading every Mapillary panorama in this AOI..." : `Downloading ${imageIds.length.toLocaleString()} panoramas from Mapillary...`;
+  elements.mapillarySearchStatus.textContent = allResults ? `Downloading every ${imagerySourceLabel()} panorama in this AOI...` : `Downloading ${imageIds.length.toLocaleString()} panoramas from ${imagerySourceLabel()}...`;
   setActivity(elements.mapillarySearchStatus, true);
   try {
-    const response = await fetch("/api/mapillary/download", {
+    const response = await fetch(`/api/${elements.imagerySource.value}/download`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1309,7 +1337,7 @@ async function downloadMapillaryPanoramas(imageIds, allResults = false) {
       result = JSON.parse(body);
     } catch {
       if (response.status === 404 || response.status === 501) {
-        throw new Error("The running server does not include Mapillary downloads. Stop it and run uv run city-analyser-viewer again.");
+        throw new Error("The running server does not include this download. Stop it and run uv run city-analyser-viewer again.");
       }
         throw new Error(`The server returned an invalid response (${response.status}).`);
     }
@@ -1328,7 +1356,7 @@ async function downloadMapillaryPanoramas(imageIds, allResults = false) {
 
 async function pollMapillaryDownload(jobId) {
   const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-  if (!response.ok) throw new Error("Mapillary download job was lost.");
+  if (!response.ok) throw new Error("The download job was lost.");
   const job = await response.json();
   elements.mapillarySearchStatus.textContent = job.message;
   if (job.status === "complete") {
@@ -2660,7 +2688,7 @@ function renderCameraMarker() {
   if (cameraMarker) cameraMarker.remove();
   cameraMarker = window.L.circleMarker([latitude, longitude], {
     color: "#fff", fillColor: "#d95f3d", fillOpacity: 0.7, radius: 7, weight: 2,
-  }).addTo(locationMap).bindTooltip("Mapillary panorama position", { direction: "top" });
+  }).addTo(locationMap).bindTooltip("Panorama position", { direction: "top" });
 }
 
 function applyRefinedMapPose() {
@@ -3653,6 +3681,7 @@ function bindInteraction() {
     applyTheme(elements.themeSelect.value);
     savePreference("theme", elements.themeSelect.value);
   });
+  elements.imagerySource.addEventListener("change", changeImagerySource);
   elements.mapillarySearchButton.addEventListener("click", searchMapillaryAoi);
   elements.mapillarySelectAllButton.addEventListener("click", () => {
     const shouldSelect = selectedMapillaryIds.size !== mapillarySearchResults.length;

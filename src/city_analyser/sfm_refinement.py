@@ -6,6 +6,7 @@ import importlib
 import json
 import math
 import os
+import re
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -89,7 +90,7 @@ def _write_cube_faces(data_root: Path, dataset_id: str, images: list[dict[str, A
     for image in images:
         local_file = image.get("local_file")
         image_id = str(image.get("id", ""))
-        if not isinstance(local_file, str) or not image_id.isdecimal():
+        if not isinstance(local_file, str) or not re.fullmatch(r"[0-9A-Za-z]+", image_id):
             raise ValueError("Nearby panorama metadata is invalid.")
         image_path = (data_root / dataset_id / local_file).resolve()
         if not image_path.is_file() or not image_path.is_relative_to((data_root / dataset_id).resolve()):
@@ -308,13 +309,13 @@ def refine_nearby_poses(
             longitude, latitude = coordinates
             names.append(name)
             locations.append([latitude, longitude, 0.0])
-        progress("PyCOLMAP: aligning the sparse model to Mapillary GPS...")
+        progress("PyCOLMAP: aligning the sparse model to the recorded positions...")
         ecef_locations = pycolmap.GPSTransform().ellipsoid_to_ecef(np.asarray(locations, dtype=np.float64))
         alignment = pycolmap.align_reconstruction_to_locations(
             model, names, ecef_locations, min_common_images=8, ransac_options=pycolmap.RANSACOptions(max_error=10.0),
         )
         if alignment is None:
-            raise RuntimeError("PyCOLMAP could not align the sparse model to Mapillary GPS.")
+            raise RuntimeError("PyCOLMAP could not align the sparse model to the recorded positions.")
         model.transform(alignment)
         try:
             model_reprojection_error = float(model.compute_mean_reprojection_error())

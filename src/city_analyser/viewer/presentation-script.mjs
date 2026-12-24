@@ -114,8 +114,10 @@ export function reasoningScript(card, { maxViews = 3, imageIds = null } = {}) {
   const parts = [];
   if (decided(material)) parts.push(`Material of the structure: ${lower(label(material.value))}${material.share && material.score_kind === "vote_share" ? `, ${percent(material.share)} of the votes` : ""}.`);
   else if (material.leaning) parts.push(`The views disagree on the material; ${lower(label(material.leaning))} leads with ${percent(material.share)}, not enough to decide.`);
+  else if (material.abstained) parts.push("What the views show does not settle the material of the structure, so I leave it open.");
   if (decided(system)) parts.push(`Lateral load-resisting system: ${lower(label(system.value))}${system.share && system.score_kind === "vote_share" ? `, ${percent(system.share)} of the votes` : ""}.`);
   else if (system.leaning) parts.push(`The views disagree on the lateral system; ${lower(label(system.leaning))} leads with ${percent(system.share)}. I will not guess.`);
+  else if (system.abstained) parts.push("The lateral load-resisting system cannot be read from these views, so I leave it open.");
   const needsReview = !decided(material) || !decided(system) || (floors?.others || []).some((other) => String(other.provider || "").startsWith("vlm:") && floors.source === "osm_tag" && Math.abs((other.value ?? floors.value) - floors.value) >= 1);
   if (parts.length) steps.push({ type: "structure", text: parts.join(" ") });
   const fields = [

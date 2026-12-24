@@ -118,7 +118,7 @@ def render_report_html(report: dict[str, Any]) -> str:
             f'<img class="annotated" src="{_escape(view["screenshot_url"])}" alt="Building evidence overlay from panorama {_escape(view["image_id"])}"></div>'
         )
         source_url = _safe_source_url(view.get("source_page"))
-        source = f'<a href="{_escape(source_url)}" rel="noreferrer">Mapillary source</a>' if source_url else ""
+        source = f'<a href="{_escape(source_url)}" rel="noreferrer">Original photo</a>' if source_url else ""
         coverage = float(view["evidence"]["projection_coverage"])
         cards.append(
             f'<article class="view-card"><header><span class="rank">#{view["rank"]}</span><div><h3>Inspection view</h3><small>Panorama {_escape(view["image_id"])}</small></div></header>'

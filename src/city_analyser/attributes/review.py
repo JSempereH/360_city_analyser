@@ -154,6 +154,10 @@ def _review_reason(card: dict[str, Any]) -> tuple[str | None, float]:
         if entry.get("abstained") and entry.get("leaning"):
             reasons.append(f"split vote on the {label}")
             urgency = min(urgency, float(share or 0.0))
+        elif entry.get("abstained"):
+            # Read, but no view settled it: exactly what an engineer has to decide.
+            reasons.append(f"the views leave the {label} open")
+            urgency = min(urgency, 0.5)
         elif not entry.get("abstained") and isinstance(share, (int, float)) and share < WEAK_SHARE:
             reasons.append(f"weak agreement on the {label} ({round(share * 100)}%)")
             urgency = min(urgency, float(share))

@@ -34,10 +34,12 @@ extra_css:
 nav:
   - Home: index.md
   - User guide: guide.md
+  - Image sources: image-sources.md
   - Remote inference: remote-inference.md
   - Architecture: architecture.md
   - Viewer internals: viewer-internals.md
   - Footprint corrections: footprint-corrections.md
+  - Demo review: demo-review.md
   - Design notes:
       - Scaling and attributes (October 2026): scaling-and-attributes.md
       - Deterministic attributes (November 2026): deterministic-attributes.md

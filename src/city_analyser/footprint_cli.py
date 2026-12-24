@@ -17,7 +17,7 @@ from xml.etree import ElementTree
 
 from .footprint_corrections import active_revision, all_records
 
-SOURCE_TAG = "survey;Mapillary street-level imagery"
+SOURCE_TAG = "survey;street-level imagery"
 
 
 def accepted_corrections() -> list[tuple[str, dict[str, Any]]]:

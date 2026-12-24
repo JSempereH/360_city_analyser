@@ -61,6 +61,15 @@ test("a split vote or a contradiction with OSM is flagged, never guessed", () =>
   assert.match(steps.at(-1).text, /flagged for an engineer/);
 });
 
+test("an attribute no view could settle is said to be open, and flagged", () => {
+  const open = { source: "vlm:curated-demo", value: null, abstained: true, share: null };
+  const steps = reasoningScript(card({ attributes: { gem_material: open, gem_llrs: open } }));
+  const text = steps.find((step) => step.type === "structure").text;
+  assert.match(text, /does not settle the material/);
+  assert.match(text, /lateral load-resisting system cannot be read/);
+  assert.equal(steps.find((step) => step.type === "decision").needsReview, true);
+});
+
 test("slivers of facade are left out of the tour unless nothing else is left", () => {
   const summary = { buildings: { "way/1": { model: true, image: "10", score: 0.3 }, "way/2": { model: true, image: "10", score: 0.001 }, "way/3": { model: true, image: "11" } } };
   assert.deepEqual(planTour(summary, ["10", "11"], { minScore: 0.03 }).map((stop) => stop.osmId), ["way/1", "way/3"]);

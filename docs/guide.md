@@ -19,7 +19,7 @@ uv run city-analyser-models all        # SegFormer b0-b5 plus "high" (~1.8 GB)
 uv run city-analyser-models b0 b5      # aliases or Hugging Face model IDs
 ```
 
-Add a Mapillary developer token to `.env` or the shell:
+Mapillary needs a developer token, in `.env` or the shell (Panoramax needs none):
 
 ```bash
 MAPILLARY_ACCESS_TOKEN=MLY|...
@@ -40,6 +40,8 @@ uv run city-analyser-download \
 
 Use `--bbox=min_lon,min_lat,max_lon,max_lat` instead of `--center` when needed; keep the `=`, or a western longitude such as `-0.38` is read as an option. `--image-size auto` selects the best available derivative. Where panoramas are closer than `--min-spacing-m`, the earliest capture is kept; `--captured-after 2025-01-01` leaves out older ones, so a recent, sharper camera is not displaced by an old one at the same spot (`notebooks/colab_madrid_salesas.ipynb` uses it). The manifest also keeps each camera's rotation from Mapillary's 3D reconstruction, which the viewer uses to level panoramas taken with a tilted camera; for a dataset downloaded before this, `city-analyser-download --add-rotations --output data/<dataset>` adds it without downloading images.
 
+`--source panoramax` searches [Panoramax](https://panoramax.fr) instead, and `--source mapillary,panoramax` puts both in one dataset, keeping a photo uploaded to both only once, from the first source named. `--captured-before` limits the dates from above. Each image records its platform, instance, author, license and link, and where its position and heading come from. Panoramas without a heading are kept but not analyzed; `--estimate-headings` gives them the direction of travel, marked as an estimate. A warning says when files are smaller than the original photos. [Image sources](image-sources.md) explains the differences and what was checked on real photos.
+
 The downloader requests panoramas at API level, limits each response to 50 MB, decodes the JPEG, requires an approximately 2:1 image, and records dimensions and SHA-256. A dataset contains `images/`, `manifest.json`, `manifest.geojson`, and `ATTRIBUTION.md`; manifest coordinates are camera locations.
 
 ## Viewer
@@ -50,7 +52,7 @@ uv run city-analyser-viewer
 
 Open [http://127.0.0.1:8765/viewer/](http://127.0.0.1:8765/viewer/).
 
-The viewer provides panorama and map navigation, Mapillary downloads, OSM footprints, deep links, background analysis, optional SfM, and building reports. Nearby navigation uses original GPS, valid headings, known sequence metadata when available, and loaded OSM obstructions.
+The viewer provides panorama and map navigation, Mapillary and Panoramax downloads, OSM footprints, deep links, background analysis, optional SfM, and building reports. Nearby navigation uses original GPS, valid headings, known sequence metadata when available, and loaded OSM obstructions.
 
 - **Details panel** (right; a drawer on tablets and a bottom sheet on phones): **Building** shows the selected footprint (OSM version, correction, observed share, analyzed views) with report, edit and "Go to best view" actions; **Review** is the footprint review queue; **Jobs** lists background jobs with progress and cancellation, and every status message.
 - **Selection and search:** any footprint can be selected, even one without a facade in the current panorama. The sidebar search takes an OSM element (`way/123`, `relation/45`, `way/123/part-2`) and opens its best analyzed view, or coordinates (`9.934, -84.078`) and opens the nearest panorama.
@@ -247,9 +249,9 @@ make presentation           # serve them; the command prints the URL
 # http://127.0.0.1:8765/viewer/?dataset=valencia-centro-demo&present=1&then=madrid-centro-demo
 ```
 
-`city-analyser-demo <dataset>` prepares a copy of an analyzed dataset (panoramas hard-linked, analyses copied, the original untouched): crops, OSM-tag priors and, for buildings without a real model answer, simulated answers built from the OSM tags, the analyzed height and the building's age and use. They pass through the same fusion and card code as real answers. A dataset surveyed with a real model (`city-analyser-survey`) is presented as it is, with its model named in the HUD; demo answers are marked "Demo dataset".
+`city-analyser-demo <dataset>` prepares a copy of an analyzed dataset (panoramas hard-linked, analyses copied, the original untouched): crops, OSM-tag priors and, for buildings without a real model answer, simulated answers built from the OSM tags, the analyzed height and the building's age and use. They pass through the same fusion and card code as real answers. A dataset surveyed with a real model (`city-analyser-survey`) is presented as it is, with its model named in the HUD; simulated answers are marked "Demo dataset", and curated ones carry no badge.
 
-For a public presentation, `demo/<dataset>.curation.json` holds a reviewed version: mask corrections checked by eye with `tools/mask_review.py --full` (keep a bearing range, trace a roof line, fill or claim views, remove a view), buildings to `exclude`, and per-view `answers` written from the crops (provider `vlm:curated-demo`). A curation can also list the approved `views` of each building (crops come only from those) and a `tour`: the route of the presentation, `[{"building", "image", "views": [image ids]}]` in walking order, so a short presentation shows chosen buildings from chosen panoramas. `make presentation-data` rebuilds the demo copies from it (Valencia centro, Madrid centro and Madrid Salesas), matches them to the cadastre for evaluation and `make presentation` serves them. The Salesas route takes about two minutes at `speed=2`:
+For a public presentation, `demo/<dataset>.curation.json` holds a reviewed version: mask corrections checked by eye with `tools/mask_review.py --full` (keep a bearing range, trace a roof line, fill or claim views, remove a view), buildings to `exclude`, and per-view `answers` written from the crops (provider `vlm:curated-demo`; use `null` for what the crop does not show, and the building is flagged for an engineer). [Demo review](demo-review.md) records how the four buildings of the Salesas route were checked. A curation can also list the approved `views` of each building (crops come only from those) and a `tour`: the route of the presentation, `[{"building", "image", "views": [image ids]}]` in walking order, so a short presentation shows chosen buildings from chosen panoramas. `make presentation-data` rebuilds the demo copies from it (Valencia centro, Madrid centro and Madrid Salesas), matches them to the cadastre for evaluation and `make presentation` serves them. The Salesas route takes about two minutes at `speed=2`:
 
 ```
 http://127.0.0.1:8765/viewer/?dataset=madrid-salesas-demo&present=1&live=0&speed=2
@@ -396,4 +398,4 @@ The code in this repository is licensed under the [European Union Public Licence
 
 Model weights have their own licenses: SegFormer checkpoints (NVIDIA Source Code License) are for non-commercial research and evaluation only, and the Mapillary Vistas Mask2Former checkpoint is trained on a research-licensed dataset. Grounding DINO, MM-Grounding-DINO, LLMDet, SAM 2 and Depth Anything V2 Small are Apache-2.0; EoMT is MIT. The optional Ultralytics YOLOE/YOLO-World detectors are AGPL-3.0 (commercial use needs an Ultralytics license). Check these before any commercial use.
 
-Mapillary documents ordinary imagery under CC BY-SA 4.0, subject to current platform terms and image-specific restrictions. Preserve `ATTRIBUTION.md`, do not reverse face or plate blurring, and verify current [API documentation](https://www.mapillary.com/developer/api-documentation/), [image license](https://help.mapillary.com/hc/en-us/articles/115001770409-CC-BY-SA-license-for-open-data), and [terms](https://www.mapillary.com/terms) before redistribution.
+Mapillary documents ordinary imagery under CC BY-SA 4.0, subject to current platform terms and image-specific restrictions. Preserve `ATTRIBUTION.md`, do not reverse face or plate blurring, and verify current [API documentation](https://www.mapillary.com/developer/api-documentation/), [image license](https://help.mapillary.com/hc/en-us/articles/115001770409-CC-BY-SA-license-for-open-data), and [terms](https://www.mapillary.com/terms) before redistribution. Panoramax photos keep the license their author chose (CC BY-SA 4.0 or the French Licence Ouverte 2.0 in the areas seen so far), recorded per image; a dataset, export or report credits every platform and license it holds.

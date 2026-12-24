@@ -242,6 +242,18 @@ class ReviewTests(SurveyWorkspace):
         self.assertIsNone(after["buildings"]["way/101"]["needs_review"])
         self.assertEqual(after["counts"]["reviewed"], 1)
 
+    def test_an_attribute_the_model_left_open_waits_for_an_engineer(self):
+        from city_analyser.attributes.review import attribute_summary
+
+        path = self.dataset_dir / "attributes" / "way" / "101"
+        for file in path.glob("attributes-vlm*.json"):
+            payload = json.loads(file.read_text(encoding="utf-8"))
+            payload["predictions"]["gem_llrs"].update(scores={}, abstained=True, reason="0 usable views, 1 required")
+            file.write_text(json.dumps(payload), encoding="utf-8")
+        entry = attribute_summary(self.dataset_dir, fixture.DATASET)["buildings"]["way/101"]
+        self.assertIsNone(entry["gem_llrs"])
+        self.assertIn("the views leave the lateral system open", entry["needs_review"])
+
     def test_the_merged_export_takes_what_the_card_shows(self):
         import csv
 

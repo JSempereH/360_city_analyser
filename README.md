@@ -5,11 +5,11 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-ffd500?labelColor=0b0b0b)](pyproject.toml)
 [![Docs](https://img.shields.io/badge/docs-web-ffd500?labelColor=0b0b0b)](https://jsempereh.github.io/360_city_analyser/)
 
-Local-first tools to download Mapillary 360 panoramas, view them, segment visible buildings, and associate facade evidence with OpenStreetMap footprints. A survey assistant then walks the streets and describes each building for seismic exposure models (GEM Taxonomy v3: material, lateral load-resisting system, storeys), reading only the photos it was given and leaving doubtful answers to an engineer.
+Local-first tools to download 360 panoramas from Mapillary and Panoramax, view them, segment visible buildings, and associate facade evidence with OpenStreetMap footprints. A survey assistant then walks the streets and describes each building for seismic exposure models (GEM Taxonomy v3: material, lateral load-resisting system, storeys), reading only the photos it was given and leaving doubtful answers to an engineer.
 
 ![The survey assistant walks a street in Madrid, finds a building's facade, reads its views and writes its GEM v3 record](docs/assets/presentation-salesas.gif)
 
-The [full 2-minute autonomous walk](https://jsempereh.github.io/360_city_analyser/#the-survey-assistant-at-work) (four buildings in Madrid's Salesas, from the 1900s to today) is on the documentation site.
+The [full 2-minute autonomous walk](https://jsempereh.github.io/360_city_analyser/#the-survey-assistant-at-work) (four buildings in Madrid's Salesas) is on the documentation site. It is an example of how the tool works with a vision model behind an API; [how its answers were checked](docs/demo-review.md).
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/JSempereH/360_city_analyser/blob/main/notebooks/colab_quickstart.ipynb)
 
@@ -49,7 +49,7 @@ uv run city-analyser-export madrid-salesas --provider merged
 
 | Command | What it does | Useful options |
 |---|---|---|
-| `city-analyser-download` | Mapillary panoramas and a manifest into `data/<dataset>/` | `--center` + `--radius-m`, `--bbox`, `--tiled-bbox`, `--max-images`, `--min-spacing-m`, `--captured-after`, `--dry-run` |
+| `city-analyser-download` | Mapillary or Panoramax panoramas and a manifest into `data/<dataset>/` | `--source`, `--center` + `--radius-m`, `--bbox`, `--tiled-bbox`, `--max-images`, `--min-spacing-m`, `--captured-after`, `--dry-run` |
 | `city-analyser-analyze <dataset>` | Per-panorama analysis into `data/<dataset>/analysis/` | `--limit`, `--force`, `--retry-failed`, `--skip-low-quality`, `--max-views-per-building`, `--perception-only`, `--workers` |
 | `city-analyser-survey <dataset>` | Walks the dataset tile by tile and describes each building | `--no-vlm`, `--max-tiles`, `--max-buildings`, `--vlm-backend {transformers,openai}`, `--vlm-model`, `--vlm-url` |
 | `city-analyser-export <dataset>` | Per-building table and a printable dataset report under `data/<dataset>/exports/`, and an OpenQuake exposure model | `--provider {osm-tag-prior,vlm_<model>,human-review,merged}`, `--openquake`, `--replacement-cost-per-m2` |

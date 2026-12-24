@@ -26,6 +26,17 @@ from PIL import Image, UnidentifiedImageError
 
 from .analysis_cache import publish_mode
 from .geo import distance_meters
+from .image_sources import (
+    ORIGINAL_GPS,
+    PLATFORM_COMPUTED,
+    SOURCE_NAMES,
+    ImageSource,
+    SearchResult,
+    attribution_text,
+    drop_duplicates,
+    estimate_headings,
+    resolution_warning,
+)
 
 API_URL = "https://graph.mapillary.com/images"
 MAPILLARY_APP_URL = "https://www.mapillary.com/app/?pKey={image_id}"
@@ -126,7 +137,7 @@ def point_from_image(image: dict[str, Any]) -> tuple[float, float] | None:
     return None
 
 
-def request_json(url: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+def request_json(url: str, params: dict[str, str] | None = None, service: str = "Mapillary") -> dict[str, Any]:
     if params:
         url = f"{url}?{urlencode(params)}"
     request = Request(url, headers={"User-Agent": "open-georeferenced-street-dataset/0.1"})
@@ -138,13 +149,13 @@ def request_json(url: str, params: dict[str, str] | None = None) -> dict[str, An
         except HTTPError as error:
             if error.code not in {429, 500, 502, 503, 504}:
                 detail = error.read().decode("utf-8", errors="replace")[:500]
-                raise RuntimeError(f"Mapillary API returned HTTP {error.code}: {detail}") from error
+                raise RuntimeError(f"{service} API returned HTTP {error.code}: {detail}") from error
             last_error = error
         except (URLError, TimeoutError, json.JSONDecodeError) as error:
             last_error = error
         status(f"  Request failed for now ({last_error}); retrying {attempt + 1}/3...")
         time.sleep(2**attempt)
-    raise RuntimeError(f"Mapillary API request failed after retries: {last_error}")
+    raise RuntimeError(f"{service} API request failed after retries: {last_error}")
 
 
 def _image_fields(image_fields: tuple[str, ...]) -> str:
@@ -224,7 +235,7 @@ def available_image_url(image: dict[str, Any], preferred_size: str) -> tuple[str
 class PanoramaSelector:
     """Keeps panoramas at least ``min_spacing_m`` apart, earliest capture first, up to ``max_images``.
 
-    ``captured_after_ms`` leaves out older captures, so a recent, sharper camera is not
+    ``captured_after_ms`` leaves out older captures (and ``captured_before_ms`` newer ones), so a recent, sharper camera is not
     displaced at the same spot by an old one taken first.
 
     The positions kept so far live in a grid of cells one spacing wide, so each
@@ -234,9 +245,10 @@ class PanoramaSelector:
 
     def __init__(
         self, center: tuple[float, float] | None, radius_m: float | None, min_spacing_m: float, max_images: int, captured_after_ms: int = 0,
+        captured_before_ms: int = 0,
     ):
         self.center, self.radius_m, self.min_spacing_m, self.max_images = center, radius_m, min_spacing_m, max_images
-        self.captured_after_ms = captured_after_ms
+        self.captured_after_ms, self.captured_before_ms = captured_after_ms, captured_before_ms
         self.selected: list[dict[str, Any]] = []
         self._seen: set[str] = set()
         self._cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
@@ -270,6 +282,8 @@ class PanoramaSelector:
                 continue
             captured = image.get("captured_at")
             if self.captured_after_ms and not (isinstance(captured, (int, float)) and captured >= self.captured_after_ms):
+                continue
+            if self.captured_before_ms and not (isinstance(captured, (int, float)) and captured < self.captured_before_ms):
                 continue
             point = point_from_image(image)
             if point is None:
@@ -348,10 +362,14 @@ def image_record(image: dict[str, Any], local_file: str | None, local_metadata: 
     height = local_metadata["height"] if local_metadata is not None else image.get("height")
     return {
         "id": image_id,
+        "source_image_id": image_id,
+        "source": "mapillary",
+        "instance": None,
         "source_page": MAPILLARY_APP_URL.format(image_id=image_id),
         "local_file": local_file,
         "captured_at_ms": image.get("captured_at"),
         "computed_compass_angle_deg": normalize_compass_heading(image.get("computed_compass_angle")),
+        "heading_source": image.get("_heading_source") or (PLATFORM_COMPUTED if image.get("computed_compass_angle") is not None else None),
         "raw_compass_angle_deg": normalize_compass_heading(image.get("compass_angle")),
         "computed_rotation": image.get("computed_rotation"),
         "camera_up": camera_up(image.get("computed_rotation")),
@@ -364,13 +382,55 @@ def image_record(image: dict[str, Any], local_file: str | None, local_metadata: 
         "selected_geometry": image["_selected_geometry"],
         "geometry": image.get("geometry"),
         "computed_geometry": image.get("computed_geometry"),
+        "position_source": PLATFORM_COMPUTED if point_from_image({"computed_geometry": image.get("computed_geometry")}) else ORIGINAL_GPS,
         "width": width,
         "height": height,
+        "original_width": image.get("width"),
+        "original_height": image.get("height"),
         "sha256": local_metadata["sha256"] if local_metadata is not None else None,
         "download_image_field": image.get("_download_image_field"),
         "creator": {"id": creator_id, "username": creator_username},
         "license": "CC BY-SA 4.0 (Mapillary image license; verify current terms before redistribution)",
     }
+
+
+class MapillarySource:
+    """Mapillary behind the interface every source shares (image_sources.py)."""
+
+    name = "mapillary"
+    provider = "Mapillary Graph API v4"
+    fields = MAPILLARY_IMAGE_FIELDS
+
+    def __init__(self, token: str):
+        self.token = token
+
+    def search(self, bbox: tuple[float, float, float, float], max_pages: int | None, after_ms: int = 0, before_ms: int = 0) -> SearchResult:
+        images = fetch_images(self.token, bbox, MAPILLARY_IMAGE_FIELDS, max_pages)
+        return SearchResult([{**image, "_source": self.name} for image in images], max_pages is not None and len(images) >= max_pages * 2_000)
+
+    def download_url(self, image: dict[str, Any], size: str) -> tuple[str, str] | None:
+        return available_image_url(image, size)
+
+    def record(self, image: dict[str, Any], local_file: str | None, local_metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+        return image_record(image, local_file, local_metadata)
+
+
+def parse_sources(value: str) -> list[str]:
+    names = [name.strip() for name in value.split(",") if name.strip()]
+    if not names or len(set(names)) != len(names) or any(name not in SOURCE_NAMES for name in names):
+        raise argparse.ArgumentTypeError(f"expected one or more of {', '.join(SOURCE_NAMES)}, separated by commas")
+    return names
+
+
+def open_source(name: str, token: str | None, panoramax_url: str | None = None) -> ImageSource:
+    if name == "panoramax":
+        from .panoramax import API_URL as PANORAMAX_API_URL
+        from .panoramax import PanoramaxSource
+
+        return PanoramaxSource(panoramax_url or PANORAMAX_API_URL)
+    if not token:
+        raise ValueError("Set MAPILLARY_ACCESS_TOKEN or pass --access-token.")
+    return MapillarySource(token)
 
 
 def inspect_local_image(path: Path, sha256: str | None = None) -> dict[str, Any]:
@@ -441,21 +501,26 @@ MAX_TILE_AREA_DEG2 = 0.008
 DOWNLOAD_ATTEMPTS = 4
 # Seconds before the first retry; doubles each time. Tests set it to 0.
 DOWNLOAD_BACKOFF_S = 2.0
+MAX_RETRY_AFTER_S = 60.0
 CHECKPOINT_INTERVAL_S = 120.0
 
 
 def download_with_retries(url: str, destination: Path, overwrite: bool, attempts: int = DOWNLOAD_ATTEMPTS) -> tuple[bool, dict[str, Any]]:
     """``download_image`` retried on network trouble; bad content (not an image, too large) is not retried."""
     for attempt in range(1, attempts + 1):
+        wait = DOWNLOAD_BACKOFF_S * 2 ** (attempt - 1)
         try:
             return download_image(url, destination, overwrite)
         except HTTPError as error:
             if error.code not in TRANSIENT_HTTP_CODES or attempt == attempts:
                 raise
+            if error.code == 429:  # the server says when to come back; without a figure, slow down more than for a fault
+                asked = str((error.headers or {}).get("Retry-After") or "")
+                wait = min(float(asked), MAX_RETRY_AFTER_S) if asked.isdecimal() else wait * 4
         except (URLError, TimeoutError, ConnectionError):
             if attempt == attempts:
                 raise
-        time.sleep(DOWNLOAD_BACKOFF_S * 2 ** (attempt - 1))
+        time.sleep(wait)
     raise AssertionError("unreachable")
 
 
@@ -502,19 +567,13 @@ def write_manifest(output_dir: Path, records: list[dict[str, Any]], query: dict[
         for record in records
     ]
     _replace_text(output_dir / "manifest.geojson", json.dumps({"type": "FeatureCollection", "features": features}, indent=2, ensure_ascii=False) + "\n")
-    attribution_lines = [
-        "# Attribution", "", "Mapillary images are licensed CC BY-SA 4.0. Keep this file with the images and review Mapillary's current terms before redistributing a dataset.", ""
-    ]
-    for record in records:
-        username = record["creator"].get("username") or record["creator"].get("id") or "unknown contributor"
-        attribution_lines.append(f"- Image {record['id']} by {username}: {record['source_page']} (CC BY-SA 4.0)")
-    _replace_text(output_dir / "ATTRIBUTION.md", "\n".join(attribution_lines) + "\n")
+    _replace_text(output_dir / "ATTRIBUTION.md", attribution_text(records))
 
 
 def add_camera_rotations(output_dir: Path, token: str, workers: int = 8) -> dict[str, int]:
     """Fill ``computed_rotation`` and ``camera_up`` for a downloaded dataset's panoramas that lack them."""
     manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
-    missing = [record for record in manifest["images"] if record.get("camera_up") is None]
+    missing = [record for record in manifest["images"] if record.get("camera_up") is None and record.get("source", "mapillary") == "mapillary"]
 
     def fetch(record: dict[str, Any]) -> tuple[dict[str, Any], object]:
         payload = request_json(f"https://graph.mapillary.com/{record['id']}", {"access_token": token, "fields": "id,computed_rotation"})
@@ -531,19 +590,25 @@ def add_camera_rotations(output_dir: Path, token: str, workers: int = 8) -> dict
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Download a small georeferenced Mapillary panorama sample.")
+    parser = argparse.ArgumentParser(description="Download a small georeferenced sample of 360 panoramas from Mapillary, Panoramax or both.")
     area = parser.add_mutually_exclusive_group(required=True)
     area.add_argument("--center", type=parse_center, help="WGS84 latitude,longitude at the street center")
     area.add_argument("--bbox", type=parse_bbox, help="min_lon,min_lat,max_lon,max_lat around one street")
     area.add_argument("--tiled-bbox", type=parse_tiled_bbox, help="min_lon,min_lat,max_lon,max_lat of any size, e.g. a city: queried tile by tile")
     area.add_argument("--add-rotations", action="store_true", help="download nothing: add the camera rotations the viewer levels panoramas with to the dataset in --output")
+    parser.add_argument("--source", type=parse_sources, default=["mapillary"], metavar="NAME[,NAME]",
+                        help="mapillary (default), panoramax, or both: a photo uploaded to both is kept once, from the first one named")
+    parser.add_argument("--panoramax-url", help="STAC API to search instead of the Panoramax federation, e.g. https://panoramax.openstreetmap.fr/api when the federation is down; it covers only that instance")
     parser.add_argument("--radius-m", type=float, default=150, help="search radius for --center queries (default: 150)")
     parser.add_argument("--output", type=Path, required=True, help="directory for JPEGs and manifests")
     parser.add_argument("--max-images", type=int, default=25, help="maximum panoramas to download (default: 25)")
     parser.add_argument("--min-spacing-m", type=float, default=10, help="minimum distance between selected camera positions (default: 10)")
     parser.add_argument("--max-api-pages", type=int, default=3, help="maximum API pages to inspect (default: 3)")
     parser.add_argument("--captured-after", type=parse_date, help="only panoramas captured on or after this date (YYYY-MM-DD), e.g. to keep a recent, sharper camera")
-    parser.add_argument("--image-size", choices=("auto", *MAPILLARY_IMAGE_SIZES), default="auto", help="preferred Mapillary derivative; falls back to smaller available versions")
+    parser.add_argument("--captured-before", type=parse_date, help="only panoramas captured before this date (YYYY-MM-DD)")
+    parser.add_argument("--estimate-headings", action="store_true",
+                        help="give panoramas without a heading the direction of travel, marked estimated_from_sequence; without it they have none and are not analyzed")
+    parser.add_argument("--image-size", choices=("auto", *MAPILLARY_IMAGE_SIZES), default="auto", help="preferred size; falls back to smaller available versions (Panoramax: original or 2048)")
     parser.add_argument("--access-token", help="Mapillary token; defaults to MAPILLARY_ACCESS_TOKEN")
     parser.add_argument("--dry-run", action="store_true", help="write manifests but do not download JPEGs")
     parser.add_argument("--workers", type=int, default=4, help="parallel downloads (default: 4)")
@@ -559,8 +624,13 @@ def main() -> int:
     args = build_parser().parse_args()
     load_dotenv()
     token = args.access_token or os.environ.get("MAPILLARY_ACCESS_TOKEN")
-    if not token:
-        print("Set MAPILLARY_ACCESS_TOKEN or pass --access-token.", file=sys.stderr)
+    try:
+        sources = [open_source(name, token, args.panoramax_url) for name in (["mapillary"] if args.add_rotations else args.source)]
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+    if "panoramax" in args.source and args.image_size in {"256", "1024"}:
+        print("Panoramax offers the original resolution and 2048 px; use --image-size original, 2048 or auto.", file=sys.stderr)
         return 2
     if args.add_rotations:
         try:
@@ -593,12 +663,15 @@ def main() -> int:
     image_dir = args.output / "images"
     records: list[dict[str, Any]] = []
     captured_after_ms = int(args.captured_after.timestamp() * 1000) if args.captured_after else 0
-    selector = PanoramaSelector(center, args.radius_m if center else None, args.min_spacing_m, args.max_images, captured_after_ms)
+    captured_before_ms = int(args.captured_before.timestamp() * 1000) if args.captured_before else 0
+    selector = PanoramaSelector(center, args.radius_m if center else None, args.min_spacing_m, args.max_images, captured_after_ms, captured_before_ms)
+    by_name = {source.name: source for source in sources}
+    duplicates = 0
     api_images_seen = 0
     truncated_tiles = 0
     last_checkpoint = time.monotonic()
     query = {
-        "provider": "Mapillary Graph API v4",
+        "provider": " + ".join(source.provider for source in sources),
         "acquired_at": datetime.now(UTC).isoformat(),
         "bbox_wgs84": bbox,
         "center_wgs84": center,
@@ -607,9 +680,11 @@ def main() -> int:
         "min_camera_spacing_m": args.min_spacing_m,
         "captured_after": args.captured_after.date().isoformat() if args.captured_after else None,
         "preferred_image_size": args.image_size,
-        "image_fields_requested": MAPILLARY_IMAGE_FIELDS,
+        "image_fields_requested": [field for source in sources for field in source.fields],
         "tiles": len(tiles),
     }
+    if args.captured_before:
+        query["captured_before"] = args.captured_before.date().isoformat()
 
     def fetch_one(image: dict[str, Any]) -> dict[str, Any] | None:
         image_id = str(image["id"])
@@ -619,9 +694,10 @@ def main() -> int:
             print(f"Skipping {image_id}: {error}", file=sys.stderr)
             return None
         filename = f"pano-{image_id}.jpg"
-        derivative = available_image_url(image, args.image_size)
+        source = by_name[image["_source"]]
+        derivative = source.download_url(image, args.image_size)
         if derivative is None:
-            print(f"Skipping {image_id}: Mapillary did not return a downloadable derivative.", file=sys.stderr)
+            print(f"Skipping {image_id}: {source.name} did not return a downloadable derivative.", file=sys.stderr)
             return None
         image_field, url = derivative
         image["_download_image_field"] = image_field
@@ -633,7 +709,7 @@ def main() -> int:
             except (HTTPError, URLError, RuntimeError, TimeoutError, ConnectionError) as error:
                 print(f"Skipping {image_id}: {error}", file=sys.stderr)
                 return None
-        return image_record(image, f"images/{filename}" if not args.dry_run else None, local_metadata)
+        return source.record(image, f"images/{filename}" if not args.dry_run else None, local_metadata)
 
     for number, tile in enumerate(tiles, start=1):
         if len(selector.selected) >= args.max_images:
@@ -641,16 +717,20 @@ def main() -> int:
         try:
             if len(tiles) > 1:
                 status(f"Tile {number}/{len(tiles)}: {len(records)} panoramas so far.")
-            images = fetch_images(token, tile, MAPILLARY_IMAGE_FIELDS, args.max_api_pages)
+            results = [source.search(tile, args.max_api_pages, captured_after_ms, captured_before_ms) for source in sources]
         except (RuntimeError, ValueError) as error:
             if len(tiles) == 1:
                 print(f"Error: {error}", file=sys.stderr)
                 return 1
             print(f"Tile {number}/{len(tiles)} skipped: {error}", file=sys.stderr)
             continue
+        images = [image for result in results for image in result.images]
         api_images_seen += len(images)
-        if len(images) >= args.max_api_pages * 2_000:
-            truncated_tiles += 1
+        truncated_tiles += any(result.truncated for result in results)
+        images, dropped = drop_duplicates(images)
+        duplicates += dropped
+        if args.estimate_headings:
+            estimate_headings(images)
         new = selector.add(images)
         if not new and number == 1 and len(tiles) == 1:
             status("No 360 panoramas found for this area. Try another point or a larger radius.")
@@ -667,6 +747,15 @@ def main() -> int:
             last_checkpoint = time.monotonic()
     if truncated_tiles:
         status(f"Warning: {truncated_tiles} tile(s) reached --max-api-pages; raise it or use smaller tiles to see every panorama there.")
+    if len(sources) > 1:
+        query["duplicates_across_sources"] = duplicates
+        status(f"{duplicates} photos found on more than one platform were kept once.")
+    if warning := resolution_warning(records):
+        status(f"Warning: {warning}")
+    without_heading = sum(record.get("computed_compass_angle_deg") is None for record in records)
+    if without_heading:
+        status(f"Warning: {without_heading} panoramas have no heading, so they will not be analyzed. "
+               "--estimate-headings derives one from the direction of travel and marks it as an estimate.")
     status("Writing GeoJSON, JSON, and attribution manifests...")
     _checkpoint(args.output, records, {**query, "api_images_seen": api_images_seen, "tiles_truncated": truncated_tiles})
     print(f"Selected {len(records)} georeferenced panoramas from {api_images_seen} API images.")

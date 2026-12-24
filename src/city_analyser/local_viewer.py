@@ -61,14 +61,16 @@ from .footprint_issues import (
     building_views,
     footprint_issues,
 )
+from .image_sources import ImageSource, resolution_warning
 from .mapillary_street_download import (
+    MAPILLARY_APP_URL,
     MAPILLARY_IMAGE_FIELDS,
     MAPILLARY_IMAGE_SIZES,
+    MapillarySource,
     available_image_url,
     download_image,
     fetch_image,
     fetch_images,
-    image_record,
     load_dotenv,
     point_from_image,
     write_manifest,
@@ -82,6 +84,8 @@ from .multi_view_analysis import (
     panorama_coordinates,
 )
 from .osm_footprints import nearby_buildings, osm_buildings
+from .panoramax import SIZES as PANORAMAX_SIZES
+from .panoramax import PanoramaxSource
 from .sfm_refinement import load_sfm_refinement, refine_nearby_poses, sfm_path
 from .tile_cache import TILE_PATH, tile
 
@@ -105,7 +109,8 @@ MAX_MAPILLARY_AOI_DEG2 = 0.05
 MAX_MAPILLARY_SEARCH_PAGES = 5
 MAX_MAPILLARY_RESULTS = 10_000
 MAX_MAPILLARY_DOWNLOADS = 10_000
-MAPILLARY_DOWNLOAD_SIZES = {"auto", *MAPILLARY_IMAGE_SIZES}
+DOWNLOAD_SIZES = {"mapillary": {"auto", *MAPILLARY_IMAGE_SIZES}, "panoramax": set(PANORAMAX_SIZES)}
+IMAGE_IDS = {"mapillary": re.compile(r"[0-9]+"), "panoramax": re.compile(r"[0-9a-f]{32}")}
 
 
 def dataset_summaries(data_root: Path) -> list[dict]:
@@ -156,6 +161,31 @@ def parse_mapillary_bbox(value: object) -> tuple[float, float, float, float]:
     return west, south, east, north
 
 
+def _search_summary(images: list[dict[str, Any]], source_page: Callable[[dict[str, Any]], str], truncated: bool) -> dict[str, Any]:
+    """The located panoramas of a search, oldest first, as the search dialog lists them."""
+    panoramas = []
+    for image in images:
+        point = point_from_image(image)
+        image_id = str(image.get("id", ""))
+        if image.get("is_pano") is not True or point is None or not image_id:
+            continue
+        panoramas.append({
+            "id": image_id, "coordinates": point, "captured_at": image.get("captured_at"),
+            "heading": image.get("computed_compass_angle"), "source_page": source_page(image),
+        })
+    panoramas.sort(key=lambda item: (item["captured_at"] or 0, item["id"]))
+    return {
+        "api_images_seen": len(images), "panoramas_found": len(panoramas), "panoramas": panoramas[:MAX_MAPILLARY_RESULTS],
+        "truncated": truncated or len(panoramas) > MAX_MAPILLARY_RESULTS,
+    }
+
+
+def search_panoramax_panoramas(bbox: tuple[float, float, float, float], source: PanoramaxSource | None = None) -> dict[str, Any]:
+    source = source or PanoramaxSource()
+    result = source.search(bbox)
+    return _search_summary(result.images, source.page, result.truncated)
+
+
 def search_mapillary_panoramas(
     token: str,
     bbox: tuple[float, float, float, float],
@@ -163,35 +193,10 @@ def search_mapillary_panoramas(
 ) -> dict[str, Any]:
     # Coverage is independent of the derivative resolutions exposed by a panorama.
     images = fetcher(token, bbox, (), MAX_MAPILLARY_SEARCH_PAGES)
-    panoramas = []
-    for image in images:
-        if image.get("is_pano") is not True:
-            continue
-        point = point_from_image(image)
-        if point is None:
-            continue
-        image_id = str(image.get("id", ""))
-        if not image_id:
-            continue
-        panoramas.append(
-            {
-                "id": image_id,
-                "coordinates": point,
-                "captured_at": image.get("captured_at"),
-                "heading": image.get("computed_compass_angle"),
-                "source_page": f"https://www.mapillary.com/app/?pKey={image_id}",
-            }
-        )
-    panoramas.sort(key=lambda item: (item["captured_at"] or 0, item["id"]))
-    return {
-        "api_images_seen": len(images),
-        "panoramas_found": len(panoramas),
-        "panoramas": panoramas[:MAX_MAPILLARY_RESULTS],
-        "truncated": len(panoramas) > MAX_MAPILLARY_RESULTS or len(images) >= MAX_MAPILLARY_SEARCH_PAGES * 2_000,
-    }
+    return _search_summary(images, lambda image: MAPILLARY_APP_URL.format(image_id=image["id"]), len(images) >= MAX_MAPILLARY_SEARCH_PAGES * 2_000)
 
 
-def parse_mapillary_download(payload: object) -> tuple[tuple[float, float, float, float], str, list[str] | None, str]:
+def parse_mapillary_download(payload: object, source: str = "mapillary") -> tuple[tuple[float, float, float, float], str, list[str] | None, str]:
     if not isinstance(payload, dict):
         raise ValueError("invalid request body")
     bbox = parse_mapillary_bbox(payload.get("bbox"))
@@ -203,12 +208,12 @@ def parse_mapillary_download(payload: object) -> tuple[tuple[float, float, float
     if not download_all:
         if not isinstance(image_ids, list) or not 1 <= len(image_ids) <= MAX_MAPILLARY_DOWNLOADS:
             raise ValueError(f"select between 1 and {MAX_MAPILLARY_DOWNLOADS} panoramas")
-        if not all(isinstance(image_id, str) and image_id.isdecimal() for image_id in image_ids):
-            raise ValueError("invalid Mapillary panorama ids")
+        if not all(isinstance(image_id, str) and IMAGE_IDS[source].fullmatch(image_id) for image_id in image_ids):
+            raise ValueError(f"invalid {source.capitalize()} panorama ids")
         if len(set(image_ids)) != len(image_ids):
             raise ValueError("panorama ids must be unique")
     image_size = payload.get("image_size", "auto")
-    if image_size not in MAPILLARY_DOWNLOAD_SIZES:
+    if image_size not in DOWNLOAD_SIZES[source]:
         raise ValueError("unsupported image size")
     return bbox, dataset_id, image_ids, image_size
 
@@ -244,6 +249,28 @@ def download_mapillary_panoramas(
             resolved = image_fetcher(token, image_id, MAPILLARY_IMAGE_FIELDS)
             if resolved.get("is_pano") is True:
                 available[image_id] = resolved
+    return _download_found(data_root, MapillarySource(token), available, bbox, dataset_id, image_ids, image_size, progress)
+
+
+def download_panoramax_panoramas(
+    data_root: Path, bbox: tuple[float, float, float, float], dataset_id: str, image_ids: list[str] | None, image_size: str,
+    source: PanoramaxSource | None = None, progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    if (data_root / dataset_id).exists():
+        raise ValueError("a dataset with that name already exists")
+    if progress:
+        progress("Finding Panoramax panoramas in the selected area...")
+    source = source or PanoramaxSource()
+    available = {image["id"]: image for image in source.search(bbox).images}
+    return _download_found(data_root, source, available, bbox, dataset_id, image_ids, image_size, progress)
+
+
+def _download_found(
+    data_root: Path, source: ImageSource, available: dict[str, dict[str, Any]], bbox: tuple[float, float, float, float], dataset_id: str,
+    image_ids: list[str] | None, image_size: str, progress: Callable[[str], None] | None,
+) -> dict[str, Any]:
+    """Download the wanted panoramas among ``available`` into a new dataset; a failure leaves nothing behind."""
+    output_dir = data_root / dataset_id
     selected = []
     requested_ids = available if image_ids is None else image_ids
     for image_id in requested_ids:
@@ -251,7 +278,7 @@ def download_mapillary_panoramas(
         if image is None:
             continue
         point = point_from_image(image)
-        derivative = available_image_url(image, image_size)
+        derivative = source.download_url(image, image_size)
         if point is None or derivative is None:
             continue
         image = dict(image)
@@ -259,7 +286,7 @@ def download_mapillary_panoramas(
         image["_download_image_field"], image["_download_url"] = derivative
         selected.append(image)
     if not selected:
-        raise ValueError("none of the selected panoramas are still available from Mapillary")
+        raise ValueError(f"none of the selected panoramas are still available from {source.name.capitalize()}")
     if progress:
         progress(f"Found {len(selected)} panoramas. Preparing download...")
 
@@ -272,14 +299,14 @@ def download_mapillary_panoramas(
             destination = output_dir / "images" / f"pano-{image_id}.jpg"
             destination.parent.mkdir(parents=True, exist_ok=True)
             _, local_metadata = download_image(image["_download_url"], destination, overwrite=False)
-            records.append(image_record(image, f"images/{destination.name}", local_metadata))
+            records.append(source.record(image, f"images/{destination.name}", local_metadata))
         query = {
-            "provider": "Mapillary Graph API v4",
+            "provider": source.provider,
             "acquired_at": datetime.now(UTC).isoformat(),
             "bbox_wgs84": bbox,
             "only_panoramas": True,
             "preferred_image_size": image_size,
-            "image_fields_requested": MAPILLARY_IMAGE_FIELDS,
+            "image_fields_requested": source.fields,
             "api_images_seen": len(available),
             "download_mode": "all_aoi_matches" if image_ids is None else "selected",
             "panoramas_requested": len(requested_ids),
@@ -290,7 +317,8 @@ def download_mapillary_panoramas(
     except Exception:
         shutil.rmtree(output_dir, ignore_errors=True)
         raise
-    return {"dataset_id": dataset_id, "downloaded": len(records), "missing": len(requested_ids) - len(records)}
+    warning = resolution_warning(records)
+    return {"dataset_id": dataset_id, "downloaded": len(records), "missing": len(requested_ids) - len(records), **({"warning": warning} if warning else {})}
 
 
 # Finished jobs are kept for polling, but a long session must not grow forever.
@@ -564,20 +592,25 @@ class ViewerServer(ThreadingHTTPServer):
 
         return _launch_job(self, "nearby-pose-refinement", "Queued nearby-pose refinement with COLMAP.", work)
 
-    def start_mapillary_download(
-        self, bbox: tuple[float, float, float, float], dataset_id: str, image_ids: list[str] | None, image_size: str, token: str,
+    def start_download(
+        self, source: str, bbox: tuple[float, float, float, float], dataset_id: str, image_ids: list[str] | None, image_size: str, token: str | None,
     ) -> dict[str, Any]:
         if (self.data_root / dataset_id).exists():
             raise ValueError("a dataset with that name already exists")
 
         def work(update: Callable[..., None]) -> dict[str, Any]:
-            result = download_mapillary_panoramas(self.data_root, token, bbox, dataset_id, image_ids, image_size, progress=update)
-            message = f"Mapillary download complete: {result['downloaded']} panoramas."
+            if source == "panoramax":
+                result = download_panoramax_panoramas(self.data_root, bbox, dataset_id, image_ids, image_size, progress=update)
+            else:
+                result = download_mapillary_panoramas(self.data_root, token or "", bbox, dataset_id, image_ids, image_size, progress=update)
+            message = f"{source.capitalize()} download complete: {result['downloaded']} panoramas."
             if result["missing"]:
                 message += f" {result['missing']} selected panoramas were unavailable."
+            if result.get("warning"):
+                message += f" {result['warning']}"
             return {"result": result, "message": message}
 
-        return _launch_job(self, "mapillary-download", "Queued Mapillary download.", work)
+        return _launch_job(self, f"{source}-download", f"Queued {source.capitalize()} download.", work)
 
     def analysis_job(self, job_id: str) -> dict[str, Any] | None:
         with self.analysis_lock:
@@ -948,7 +981,8 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 self.send_json({"error": "Invalid building analysis request."}, HTTPStatus.BAD_REQUEST)
             return
-        if path not in {"/api/mapillary/search", "/api/mapillary/download"}:
+        imagery = re.fullmatch(r"/api/(mapillary|panoramax)/(search|download)", path)
+        if imagery is None:
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
         try:
@@ -956,19 +990,21 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
             self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
             return
+        source, action = imagery.groups()
+        label = source.capitalize()
         load_dotenv(server.workspace_root / ".env")
         token = os.environ.get("MAPILLARY_ACCESS_TOKEN")
-        if not token:
+        if source == "mapillary" and not token:
             self.send_json({"error": "MAPILLARY_ACCESS_TOKEN is not configured on this server."}, HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        if path == "/api/mapillary/download":
+        if action == "download":
             try:
-                bbox, dataset_id, image_ids, image_size = parse_mapillary_download(payload)
-                self.send_json(server.start_mapillary_download(bbox, dataset_id, image_ids, image_size, token), HTTPStatus.ACCEPTED)
+                bbox, dataset_id, image_ids, image_size = parse_mapillary_download(payload, source)
+                self.send_json(server.start_download(source, bbox, dataset_id, image_ids, image_size, token), HTTPStatus.ACCEPTED)
             except ValueError as error:
                 self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
             except RuntimeError:
-                self.send_json({"error": "Mapillary could not complete the download. Try again later."}, HTTPStatus.BAD_GATEWAY)
+                self.send_json({"error": f"{label} could not complete the download. Try again later."}, HTTPStatus.BAD_GATEWAY)
             return
         try:
             bbox = parse_mapillary_bbox(payload.get("bbox"))
@@ -976,11 +1012,11 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
             return
         try:
-            self.send_json(search_mapillary_panoramas(token, bbox))
+            self.send_json(search_panoramax_panoramas(bbox) if source == "panoramax" else search_mapillary_panoramas(token or "", bbox))
         except RuntimeError as error:
             # request_json already strips the upstream body to a short API error;
             # returning it makes rate limits and invalid credentials actionable.
-            self.send_json({"error": f"Mapillary search failed: {error}"}, HTTPStatus.BAD_GATEWAY)
+            self.send_json({"error": f"{label} search failed: {error}"}, HTTPStatus.BAD_GATEWAY)
 
     def assistant_request(self, server: ViewerServer, dataset_id: str, building_id: str, action: str) -> None:
         """Analyze or chat about one building, streaming progress as server-sent events (one JSON object per event)."""

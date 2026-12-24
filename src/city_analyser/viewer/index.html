@@ -47,7 +47,7 @@
         <header class="viewer-header">
           <p id="status" role="status">Preparing viewer...</p>
           <div class="viewer-actions">
-            <button id="search-mapillary-button" type="button">Search Mapillary</button>
+            <button id="search-mapillary-button" type="button">Find panoramas</button>
             <button id="presentation-button" class="play-button" type="button" aria-pressed="false" title="The assistant surveys the dataset by itself, building after building. Space pauses, → skips, Esc stops.">
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="play-icon" d="M8 5v14l11-7z" /><path class="stop-icon" d="M7 7h10v10H7z" /></svg>
               <span>Run survey</span>
@@ -60,7 +60,7 @@
                 <button id="analyze-map-view-button" type="button" disabled>Analyze panoramas in map view</button>
                 <small>Runs in the background; follow and cancel it in the Jobs tab. Analyses that are already current are skipped.</small>
                 <button id="refine-nearby-poses-button" type="button" disabled>Build sparse depth (SfM)</button>
-                <small>Optional depth validation. Map and navigation positions always use Mapillary GPS.</small>
+                <small>Optional depth validation. Map and navigation positions always use the dataset's recorded positions.</small>
               </div>
             </details>
             <details id="layers-menu" class="advanced-actions layers-menu">
@@ -358,7 +358,7 @@
       <header>
         <div>
           <p class="eyebrow">COVERAGE EXPLORER</p>
-          <h2 id="mapillary-dialog-title">Search Mapillary panoramas</h2>
+          <h2 id="mapillary-dialog-title">Search 360 panoramas</h2>
         </div>
         <button id="close-mapillary-dialog-button" class="dialog-close" type="button" aria-label="Close search">Close</button>
       </header>
@@ -380,6 +380,7 @@
        <div class="dialog-footer">
           <p id="mapillary-search-status" role="status">Draw an AOI to begin.</p>
          <div class="mapillary-actions">
+            <label>Source <select id="imagery-source"><option value="mapillary" selected>Mapillary</option><option value="panoramax">Panoramax</option></select></label>
             <label>Dataset name <input id="mapillary-dataset-name" value="mapillary-sample" maxlength="80" /></label>
              <label>Resolution <select id="mapillary-image-size"><option value="auto" selected>Best available</option><option value="256">256 px</option><option value="1024">1024 px</option><option value="2048">2048 px</option><option value="original">Original</option></select></label>
             <button id="mapillary-search-button" type="button" disabled>Search panoramas</button>
@@ -387,7 +388,7 @@
              <button id="mapillary-download-all-button" type="button" disabled>Download every AOI match</button>
          </div>
        </div>
-      <p class="map-attribution">Coverage and images: © <a href="https://www.mapillary.com/" target="_blank" rel="noreferrer">Mapillary</a> contributors.</p>
+      <p class="map-attribution">© <a href="https://www.mapillary.com/" target="_blank" rel="noreferrer">Mapillary</a> contributors, CC BY-SA 4.0 · © <a href="https://panoramax.xyz/" target="_blank" rel="noreferrer">Panoramax</a> contributors, license per photo</p>
     </dialog>
     <script src="vendor/leaflet/leaflet.js"></script>
     <script type="module" src="app.js"></script>

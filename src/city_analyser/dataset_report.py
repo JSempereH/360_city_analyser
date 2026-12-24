@@ -28,6 +28,7 @@ from .building_analysis import ANALYSIS_VERSION
 from .experiments.metrics import TOLERANCE, evaluate
 from .experiments.runner import code_revision
 from .groundtruth import load_truth
+from .image_sources import imagery_credit
 from .multi_view_analysis import panorama_coordinates
 from .osm_footprints import osm_cell, read_osm_cell
 
@@ -133,6 +134,7 @@ def _provenance(images: list[dict[str, Any]], analyses: list[tuple[dict[str, Any
         "analysis_version": ANALYSIS_VERSION, "segmentation_models": _counted(segmentation), "attribute_models": _counted(attribute_models),
         "osm_cells": len(cells), "osm_frozen": sum(bool(cell.get("frozen")) for cell in cells.values()),
         "osm_fetched": [fetched[0], fetched[-1]] if fetched else None, "code_revision": revision,
+        "imagery": imagery_credit(images),
     }
 
 
@@ -401,7 +403,7 @@ an engineer's review, then an OSM tag, then the model, then a geometric measurem
 <dt>Attribute model</dt><dd>{_e(models(provenance["attribute_models"]))}</dd>
 <dt>OSM footprints</dt><dd>{_e(osm)}</dd>
 <dt>Code revision</dt><dd>{_e(provenance["code_revision"] or "unknown")}</dd>
-<dt>Licenses</dt><dd>Footprints: OpenStreetMap contributors, ODbL 1.0. Imagery: Mapillary contributors, CC BY-SA 4.0.</dd>
+<dt>Licenses</dt><dd>Footprints: OpenStreetMap contributors, ODbL 1.0. Imagery: {_e(provenance["imagery"])}.</dd>
 </dl></section>
 </body>
 </html>

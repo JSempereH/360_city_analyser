@@ -18,7 +18,7 @@ The roadmap keeps these invariants:
 
 The implemented baseline includes:
 
-- Validated 2:1 Mapillary panoramas with finite GPS and compass heading.
+- Validated 2:1 panoramas from Mapillary and Panoramax with finite GPS and compass heading.
 - Perspective-view SegFormer or Mask2Former segmentation.
 - OSM ways, multipolygon relations, holes, multiple outer rings, and building parts.
 - Shapely relation assembly and pyproj local geographic projection.
@@ -46,7 +46,7 @@ The city set should cover:
 - Irregular or peri-urban morphology.
 - Adverse illumination, rain, snow, glare, or stitching defects.
 
-Keep complete Mapillary sequences and OSM building IDs in one split. Hold out at least one city and one camera family from threshold selection.
+Keep complete sequences, including a drive uploaded to two platforms, and OSM building IDs in one split. Hold out at least one city and one camera family from threshold selection.
 
 ### 1.2 Label the outputs the product uses
 
