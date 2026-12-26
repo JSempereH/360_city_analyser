@@ -46,6 +46,7 @@ from .building_inspection import (
     load_report,
     load_report_html,
 )
+from .comparison import dataset_agreement
 from .datasets import DATASET_ID, dataset_manifest, load_manifest
 from .footprint_corrections import (
     CorrectionError,
@@ -634,7 +635,7 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": "lat and lon must be valid WGS84 coordinates"}, HTTPStatus.BAD_REQUEST)
                 return
             try:
-                self.send_json({"features": nearby_buildings(latitude, longitude)})
+                self.send_json({"features": nearby_buildings(latitude, longitude, tags=True)})
             except (OSError, RuntimeError, json.JSONDecodeError) as error:
                 self.send_json({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
             return
@@ -675,7 +676,10 @@ class ViewerRequestHandler(BaseHTTPRequestHandler):
             if not server.has_dataset(dataset_id):
                 self.send_json({"error": "dataset not found"}, HTTPStatus.NOT_FOUND)
             else:
-                self.send_json(server.attribute_summary(dataset_id))
+                summary = server.attribute_summary(dataset_id)
+                # Where sources disagree shows their values, the register's among them: never while labeling blind.
+                blind = query.get("blind", [""])[0] == "1"
+                self.send_json(summary if blind else {**summary, "agreement": dataset_agreement(server.data_root / dataset_id)})
             return
         attributes_match = BUILDING_ATTRIBUTES_ROUTE.fullmatch(path)
         if attributes_match:

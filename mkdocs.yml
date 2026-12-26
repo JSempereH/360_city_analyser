@@ -35,6 +35,9 @@ nav:
   - Home: index.md
   - User guide: guide.md
   - Image sources: image-sources.md
+  - Neighbourhood comparison: campaign.md
+  - Running a campaign: neighborhood-campaign.md
+  - Experiments and references: experiments.md
   - Remote inference: remote-inference.md
   - Architecture: architecture.md
   - Viewer internals: viewer-internals.md

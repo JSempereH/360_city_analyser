@@ -15,7 +15,7 @@ import numpy as np
 from ..attributes.taxonomy import CATEGORICAL_ATTRIBUTES, NUMERIC_ATTRIBUTES
 
 # Numeric answers within this distance of the reference count as right.
-TOLERANCE = {"floors": 1.0, "construction_year": 10.0}
+TOLERANCE = {"floors": 1.0, "height_m": 3.0, "construction_year": 10.0}
 
 
 def categorical_scores(truth: Sequence[str], predicted: Sequence[str | None], classes: Sequence[str]) -> dict[str, Any]:

@@ -137,6 +137,10 @@ def point_from_image(image: dict[str, Any]) -> tuple[float, float] | None:
     return None
 
 
+class ServiceUnavailable(RuntimeError):
+    """The service kept failing (5xx, rate limit, timeout) after every retry."""
+
+
 def request_json(url: str, params: dict[str, str] | None = None, service: str = "Mapillary") -> dict[str, Any]:
     if params:
         url = f"{url}?{urlencode(params)}"
@@ -155,7 +159,7 @@ def request_json(url: str, params: dict[str, str] | None = None, service: str = 
             last_error = error
         status(f"  Request failed for now ({last_error}); retrying {attempt + 1}/3...")
         time.sleep(2**attempt)
-    raise RuntimeError(f"{service} API request failed after retries: {last_error}")
+    raise ServiceUnavailable(f"{service} API request failed after retries: {last_error}")
 
 
 def _image_fields(image_fields: tuple[str, ...]) -> str:
@@ -186,14 +190,49 @@ def fetch_image(token: str, image_id: str, image_fields: tuple[str, ...]) -> dic
     return payload
 
 
-def fetch_images(token: str, bbox: tuple[float, float, float, float], image_fields: tuple[str, ...], max_pages: int | None) -> list[dict[str, Any]]:
+# A box this many times halved each way is about 1/256 of the first one; if that fails too, the service is down.
+MAX_SPLITS = 4
+# The most Mapillary returns at once.
+PAGE_LIMIT = 2000
+
+
+def fetch_images(
+    token: str, bbox: tuple[float, float, float, float], image_fields: tuple[str, ...], max_pages: int | None, splits: int = 0,
+    captured_after: str | None = None,
+) -> list[dict[str, Any]]:
+    """Every panorama in ``bbox``. Where there are too many, Mapillary answers 500 or stops at 2,000 without a next page:
+    such a box is asked again in quarters."""
+    try:
+        images, complete = _fetch_box(token, bbox, image_fields, max_pages, captured_after)
+        if complete:
+            return images
+        if splits >= MAX_SPLITS:
+            status(f"  Warning: more than {PAGE_LIMIT} panoramas in a very small box; the rest are not listed.")
+            return images
+    except ServiceUnavailable:
+        if splits >= MAX_SPLITS:
+            raise
+    status("  Too dense or unavailable: asking for the area in quarters...")
+    west, south, east, north = bbox
+    middle_lon, middle_lat = (west + east) / 2, (south + north) / 2
+    found: dict[str, dict[str, Any]] = {}
+    for quarter in ((west, south, middle_lon, middle_lat), (middle_lon, south, east, middle_lat), (west, middle_lat, middle_lon, north), (middle_lon, middle_lat, east, north)):
+        for image in fetch_images(token, quarter, image_fields, max_pages, splits + 1, captured_after):
+            found.setdefault(str(image.get("id")), image)
+    return list(found.values())
+
+
+def _fetch_box(token: str, bbox: tuple[float, float, float, float], image_fields: tuple[str, ...], max_pages: int | None,
+               captured_after: str | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """The panoramas of one box, and whether that is all: a full page with no next one is a cut answer."""
     fields = _image_fields(image_fields)
     params = {
         "access_token": token,
         "bbox": ",".join(f"{coordinate:.7f}" for coordinate in bbox),
         "fields": fields,
         "is_pano": "true",
-        "limit": "2000",
+        "limit": str(PAGE_LIMIT),
+        **({"start_captured_at": captured_after} if captured_after else {}),
     }
     images: list[dict[str, Any]] = []
     next_url: str | None = API_URL
@@ -211,7 +250,9 @@ def fetch_images(token: str, bbox: tuple[float, float, float, float], image_fiel
         next_url = paging.get("next") if isinstance(paging, dict) else None
         next_params = None
         page += 1
-    return images
+        if next_url is None and len(data) >= PAGE_LIMIT:
+            return images, False
+    return images, True
 
 
 def available_image_url(image: dict[str, Any], preferred_size: str) -> tuple[str, str] | None:
@@ -405,7 +446,9 @@ class MapillarySource:
         self.token = token
 
     def search(self, bbox: tuple[float, float, float, float], max_pages: int | None, after_ms: int = 0, before_ms: int = 0) -> SearchResult:
-        images = fetch_images(self.token, bbox, MAPILLARY_IMAGE_FIELDS, max_pages)
+        # Asking for the recent ones only makes the service list far less in a dense area.
+        since = {"captured_after": f"{datetime.fromtimestamp(after_ms / 1000, UTC):%Y-%m-%dT%H:%M:%SZ}"} if after_ms else {}
+        images = fetch_images(self.token, bbox, MAPILLARY_IMAGE_FIELDS, max_pages, **since)
         return SearchResult([{**image, "_source": self.name} for image in images], max_pages is not None and len(images) >= max_pages * 2_000)
 
     def download_url(self, image: dict[str, Any], size: str) -> tuple[str, str] | None:

@@ -1,5 +1,9 @@
 # Reliability roadmap
 
+The work on image sources, heights and calibrated structural evidence has its own plan and numbering: see [PHASES.md](PHASES.md).
+
+Neighborhood campaigns (scoring what the photos say against an official register) are described in [docs/neighborhood-campaign.md](docs/neighborhood-campaign.md). The code is tested on synthetic data; no accuracy has been measured yet.
+
 ## Goal
 
 Make the panorama-to-OSM building pipeline reliable across varied cities, cameras, weather, and urban forms. Reliability means the system either returns a well-supported result or abstains with a specific reason. It does not mean forcing an assignment for every visible building.
@@ -209,7 +213,7 @@ Do not add a model because it is newer or performs well on its own benchmark. Ad
 
 ## Status of the separation work (September 2026)
 
-A first separation benchmark exists (`evaluation/`, 8 panoramas, 52 buildings) and the pipeline now adds GPS-in-footprint repair, a Grounding DINO + SAM 2 instance stage, column splitting of merged facades and roof-line continuation. See [docs/state-of-the-art.md](docs/state-of-the-art.md) for measured results, model licenses and candidate upgrades (learned OSM localization, SAM 3, panoramic depth).
+A first separation benchmark exists (`evaluation/`, 8 panoramas, 52 buildings) and the pipeline now adds GPS-in-footprint repair, a Grounding DINO + SAM 2 instance stage, column splitting of merged facades and roof-line continuation. Measured results and candidate models are in [docs/deterministic-attributes.md](docs/deterministic-attributes.md) and [docs/scaling-and-attributes.md](docs/scaling-and-attributes.md).
 
 ## Immediate checklist
 

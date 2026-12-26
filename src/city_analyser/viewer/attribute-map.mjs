@@ -14,6 +14,7 @@ export const COLOR_MODES = {
   floors: "Floors",
   review: "Review status",
   mask_quality: "Mask quality",
+  agreement: "Agreement between sources",
 };
 
 const UNDETERMINED = { key: "undetermined", label: "Not determined", color: "#898781" };
@@ -47,11 +48,23 @@ const GROUPS = {
     { key: "some_set_aside", label: "Some views set aside", color: "#fab219" },
     { key: "no_clean_view", label: "No clean view", color: "#d4351c" },
   ],
+  // Whether sources of different origin agree (comparison.dataset_agreement).
+  agreement: [
+    { key: "agree", label: "Independent sources agree", color: "#0ca30c" },
+    { key: "differ", label: "Independent sources disagree", color: "#d4351c" },
+    { key: "single", label: "Nothing to compare", color: "#898781" },
+  ],
 };
+
+/** The buildings a mode colors: the comparison's for agreement, the survey's for the rest. */
+export function modeBuildings(mode, summary) {
+  return (mode === "agreement" ? summary?.agreement : summary?.buildings) || {};
+}
 
 /** The class of one building in a mode, or null when the summary has nothing for it (not surveyed). */
 export function attributeClass(mode, entry) {
   if (!entry || !GROUPS[mode]) return null;
+  if (mode === "agreement") return GROUPS.agreement.find((group) => group.key === entry.status) || null;
   if (mode === "mask_quality") {
     if (entry.no_clean_view) return GROUPS.mask_quality[2];
     return entry.set_aside > 0 ? GROUPS.mask_quality[1] : GROUPS.mask_quality[0];
@@ -71,7 +84,7 @@ export function attributeClass(mode, entry) {
 export function legendItems(mode, summary) {
   if (!GROUPS[mode]) return [];
   const counts = new Map();
-  for (const entry of Object.values(summary?.buildings || {})) {
+  for (const entry of Object.values(modeBuildings(mode, summary))) {
     const group = attributeClass(mode, entry);
     if (group) counts.set(group.key, (counts.get(group.key) || 0) + 1);
   }
@@ -82,6 +95,7 @@ export function legendItems(mode, summary) {
 
 /** Hover label of a footprint: the building, its GEM string, and the value of the mode. */
 export function attributeLabel(mode, osmId, entry) {
+  if (mode === "agreement") return entry ? [osmId, ...(entry.differs.length ? entry.differs.slice(0, 3) : [entry.status === "agree" ? "sources agree" : "nothing to compare"])].join(" · ") : `${osmId} · not compared`;
   if (!entry) return `${osmId} · not surveyed yet`;
   const parts = [osmId, entry.gem];
   if (mode === "floors") parts.push(entry.floors === null || entry.floors === undefined ? "floors not determined" : `${entry.floors} floors`);

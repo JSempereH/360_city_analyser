@@ -44,6 +44,8 @@ FOLDERS = ("analysis", "crops", "attributes")
 # A presentation copy (city_analyser.demo) adds its route, its curation and the reference data.
 DEMO_FILES = ("tour.json", "curation.json")
 DEMO_FOLDERS = ("groundtruth", "images")
+# What a campaign (city_analyser.campaign) adds: its plan and split, every run's answers, the references and the comparison.
+CAMPAIGN_FOLDERS = ("campaigns", "experiments", "groundtruth", "exports", "crops-tall")
 # The data root's shared caches, carried under this prefix and unpacked next to the datasets.
 CACHES = "_caches"
 CACHE_FOLDERS = {"osm": ".osm-cache", "tiles": ".tile-cache"}
@@ -78,13 +80,19 @@ def export_results(data_root: Path, dataset_id: str, output: Path, *, with_image
     names = (*FILES, *(DEMO_FILES if demo else ()))
     files = [dataset_dir / name for name in names if (dataset_dir / name).is_file()]
     folders = (*FOLDERS, *(DEMO_FOLDERS if demo else ("images",) if with_images else ()))
+    campaign = (dataset_dir / "campaigns").is_dir()
+    if campaign:
+        folders = tuple(dict.fromkeys((*folders, *CAMPAIGN_FOLDERS)))
     for folder in folders:
         files.extend(path for path in sorted((dataset_dir / folder).rglob("*")) if path.is_file() and path.name not in PROTECTED)
     caches: list[tuple[Path, str]] = []
-    if demo:
+    if demo or campaign:
+        # The comparison is only the same with the same footprints.
         cells = _area_cells(dataset_dir)
-        osm = data_root / CACHE_FOLDERS["osm"]
+        configured = os.environ.get("BUILDING_ANALYSIS_OSM_CACHE_DIR", "")
+        osm = Path(configured) if campaign and configured else data_root / CACHE_FOLDERS["osm"]
         caches.extend((path, f"{CACHES}/osm/{path.name}") for path in sorted(osm.glob("*.json")) if path.stem in cells)
+    if demo:
         tiles = data_root / CACHE_FOLDERS["tiles"]
         caches.extend((path, f"{CACHES}/tiles/{path.relative_to(tiles).as_posix()}") for path in sorted(tiles.rglob("*.png")))
     summary = {

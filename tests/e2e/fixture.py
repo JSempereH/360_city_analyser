@@ -15,6 +15,8 @@ import math
 import os
 import shutil
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -126,6 +128,17 @@ def _panorama(instances: Any) -> Any:
     filled = instances > 0
     image[filled] = palette[instances[filled] % len(palette)]
     return image
+
+
+@contextmanager
+def model_stages(root: Path) -> Iterator[None]:
+    """Analyze the workspace again from its stage cache: only the geometry runs, and calling a model is an error."""
+    def forbidden(*_: Any, **__: Any) -> Any:
+        raise AssertionError(f"a model stage of {root} was not reused from the cache")
+
+    with patch.object(building_analysis, "semantic_confidences", forbidden), patch.object(building_analysis, "segment_instances", forbidden), \
+            patch.object(building_analysis, "require_torch", lambda: None), patch.object(building_analysis, "inference_device", lambda torch: "cpu"):
+        yield
 
 
 _template: list[Path] = []

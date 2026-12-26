@@ -337,6 +337,44 @@ class ViewerTests(unittest.TestCase):
         review = json.loads((self.root / "data" / DATASET / "attributes" / "way" / "104" / "attributes-human-review.json").read_text())
         self.assertEqual((review["run"]["reviewer"], review["predictions"]["gem_material"]["score_kind"]), ("E2E reviewer", "review"))
 
+    def compare_with_a_register(self) -> None:
+        """A register that contradicts OSM about one building and agrees about another."""
+        from city_analyser.comparison import compare_dataset
+
+        folder = self.root / "data" / DATASET / "groundtruth"
+        folder.mkdir()
+        (folder / "helsinki.json").write_text(json.dumps({"released_at": "2026-12-20", "buildings": {
+            "way/101": {"floors": 9, "iou": 0.9}, "way/103": {"floors": 4, "iou": 0.9}}, "unmatched": {}}))
+        compare_dataset(self.root / "data", DATASET)
+
+    def test_agreement_layer_and_the_queue_of_disagreements(self) -> None:
+        self.compare_with_a_register()
+        page = self.new_page()
+        self.open_viewer(page)
+        page.click("#layers-menu summary")
+        page.select_option("#attribute-color-select", "agreement")
+        page.click("#layers-menu summary")
+        page.wait_for_function("document.querySelector('#map-legend').textContent.includes('Independent sources disagree (1)')", timeout=20_000)
+        self.assertIn("Independent sources agree (1)", page.text_content("#map-legend"))
+        self.assertGreater(page.locator('#location-map-canvas path.leaflet-interactive[fill="#d4351c"]').count(), 0)
+        page.click("#tab-review")
+        page.select_option("#review-kind", "disagreement")
+        self.assertEqual(page.locator("#review-list li").count(), 1)
+        self.assertIn("floors: osm_levels 3.0, register_storeys 9.0", page.text_content("#review-list"))
+
+    def test_blind_mode_gets_no_word_of_the_comparison(self) -> None:
+        self.compare_with_a_register()
+        self.assertNotIn("agreement", self.api(f"/api/datasets/{DATASET}/building-attributes?blind=1"))
+        self.assertIn("agreement", self.api(f"/api/datasets/{DATASET}/building-attributes"))
+        page = self.new_page()
+        answers = []
+        page.on("response", lambda response: answers.append(response) if "json" in response.headers.get("content-type", "") else None)
+        self.open_viewer(page, query="&building=way%2F101&blind=1")
+        page.wait_for_timeout(1500)
+        self.assertNotIn("Sources disagree", page.inner_text("body"))
+        self.assertGreater(len(answers), 5)
+        self.assertFalse([answer.url for answer in answers if "register_storeys" in answer.text()])
+
     def test_blind_labeling_hides_every_answer_and_saves_ground_truth(self) -> None:
         from city_analyser.attributes.vlm import VLMProvider
         from city_analyser.survey import run_survey

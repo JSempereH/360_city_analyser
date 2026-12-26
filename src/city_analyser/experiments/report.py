@@ -18,6 +18,8 @@ SOURCE_NOTES = {
     "catastro": "Spanish cadastre: storeys, year (may be a refurbishment) and use; nothing about the structure.",
     "bdnb": ("French BDNB: wall material from the tax files and the energy assessments (as GEM material, and lateral system for "
              "load-bearing walls), storeys, year and use. The two wall sources often disagree: those buildings have no material."),
+    "helsinki": ("Helsinki building register: storeys above ground, year, use and main facade material. The city warns that records of buildings "
+                 "completed before 1981 may be wrong, so they are also scored apart."),
     "evaluation_set": "Engineer labels from the same imagery: the only reference for the GEM structure.",
     "osm_tags": "OSM tags: sparse and noisy; the prior is built from them, so the prior's score here is not a measurement.",
 }
@@ -26,6 +28,7 @@ SOURCE_NOTES = {
 # cadastral year and storeys do not measure the same thing as an apartment block's.
 GROUPS = {"catastro": {"residential": lambda record: str(record.get("use") or "").startswith("1_"),
                        "non-residential": lambda record: bool(record.get("use")) and not str(record["use"]).startswith("1_")},
+          "helsinki": {"no register warning": lambda record: not record.get("note"), "register warns (before 1981 or no year)": lambda record: bool(record.get("note"))},
           # Material confirmed by both wall sources, or told by one only (the other silent).
           "bdnb": {"material from both sources": lambda record: record.get("material_agreement") == "both",
                    "material from one source": lambda record: record.get("material_agreement") in {"fiscal", "dpe"},
@@ -155,7 +158,12 @@ def to_markdown(report: dict[str, Any]) -> str:
         config = run["run"]
         timing = run["seconds_per_building"]["median"] if run["seconds_per_building"] else "-"
         statuses = ", ".join(f"{key} {value}" for key, value in run["statuses"].items())
-        guidance = "" if config.get("regional_guidance", True) else " (no regional guidance)"
+        notes = ["no regional guidance"] if not config.get("regional_guidance", True) else []
+        notes += ["no place or date"] if not config.get("capture_context", True) else []
+        notes += [config["protocol"]] if config.get("protocol", "notes") != "notes" else []
+        notes += [f"{config['crop']} crop"] if config.get("crop", "square") != "square" else []
+        notes += [f"control: {config['control']} image"] if config.get("control") else []
+        guidance = f" ({', '.join(notes)})" if notes else ""
         lines.append(f"| {run_id} | {config['kind']} | {(config.get('model') or config.get('provider') or '-')}{guidance} | {run['described']} | {statuses} | {timing} | {run['code_revision'] or '-'} |")
     current = None
     for source, attribute, captioned in tables(report):

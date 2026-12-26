@@ -10,6 +10,7 @@ export const REVIEW_KINDS = {
   unexplained_instance: "Building without a footprint",
   attributes: "Structure to check",
   mask: "Mask to check",
+  disagreement: "Sources disagree",
 };
 
 function proposalItems(records) {
@@ -100,6 +101,23 @@ function maskItems(summary) {
     .sort((first, second) => first.urgency - second.urgency || first.label.localeCompare(second.label));
 }
 
+// Buildings where sources of different origin contradict each other, the largest gap first.
+function disagreementItems(summary) {
+  return Object.entries(summary?.agreement || {})
+    .filter(([, entry]) => entry.status === "differ")
+    .map(([osmId, entry]) => ({
+      key: `disagreement:${summary.dataset}:${osmId}`,
+      kind: "disagreement",
+      osmId,
+      dataset: summary.dataset,
+      image: entry.image ? String(entry.image) : null,
+      weight: entry.weight,
+      label: osmId,
+      detail: entry.differs.join(" · "),
+    }))
+    .sort((first, second) => second.weight - first.weight || first.label.localeCompare(second.label));
+}
+
 // filters: { kind: "all" | one of REVIEW_KINDS, dataset: id or null for all,
 // unresolvedOnly: hide problems whose building already has an accepted correction }
 // attributeSummary: the current dataset's attribute summary, or null.
@@ -111,6 +129,7 @@ export function buildReviewQueue(corrections, issues, filters = {}, attributeSum
     ...unexplainedItems(issues?.unexplained_instances || []),
     ...attributeItems(attributeSummary),
     ...maskItems(attributeSummary),
+    ...disagreementItems(attributeSummary),
   ];
   return items.filter((item) => (kind === "all" || item.kind === kind)
     && (!dataset || !item.dataset || item.dataset === dataset)

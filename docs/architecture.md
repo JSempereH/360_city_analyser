@@ -22,7 +22,11 @@ src/city_analyser/          installable package (import name `city_analyser`)
   survey.py                 city-analyser-survey: walks a dataset tile by tile, analyzes, then describes buildings
   demo.py                   city-analyser-demo: presentation copy of a dataset, with simulated answers where none are real
   results.py                city-analyser-results: export a survey's results (e.g. from Colab) and import them, keeping reviews
-  groundtruth/              city-analyser-groundtruth: reference data (Spanish cadastre, French BDNB, evaluation set, OSM tags)
+  groundtruth/              city-analyser-groundtruth: reference data (Spanish cadastre, French BDNB, Helsinki register, evaluation set, OSM tags)
+  campaign.py               city-analyser-campaign: plan, run, status and report of a neighborhood, from one TOML file
+  campaign_report.py        the scores of a campaign as one HTML file, with the split between development and test
+  comparison.py             city-analyser-compare: every source side by side per building, with status, reason and lineage
+  city_blocks.py            groups of adjacent footprints, for resampling and splits
   experiments/              city-analyser-experiment: experiment files, isolated runs, metrics and comparison reports
   multi_view_analysis.py    evidence fusion across nearby captures
   sfm_refinement.py         optional PyCOLMAP sparse depth

@@ -268,7 +268,7 @@ class DatasetIntegrationTests(BuildingFixture, unittest.TestCase):
             dataset_dir, manifest = self.create_dataset(root)
             feature = {"type": "Feature", "properties": {"osm_id": "way/42", "building": "retail"}, "geometry": {}}
             asked = []
-            with patch("city_analyser.attributes.cli.nearby_buildings", side_effect=lambda lat, lon: asked.append((lat, lon)) or [feature]):
+            with patch("city_analyser.attributes.cli.nearby_buildings", side_effect=lambda lat, lon, tags=False: asked.append((lat, lon)) or [feature]):
                 osm_tags(dataset_dir, manifest, "way/42")
         self.assertEqual(len(asked), 1)
         self.assertAlmostEqual(asked[0][0], 52.3)

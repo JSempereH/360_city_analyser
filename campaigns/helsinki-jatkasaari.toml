@@ -1,0 +1,79 @@
+# Jätkäsaari and Ruoholahti, Helsinki. The city's register gives storeys above ground, year, use and
+# facade material for every building, most of them recent enough to be free of the register's own warning.
+# The 360 photos are the only input of the estimates; the register only scores them.
+name = "helsinki-jatkasaari"
+dataset = "helsinki-jatkasaari"
+bbox = [24.905, 60.150, 24.925, 60.167]   # min_lon, min_lat, max_lon, max_lat
+osm_date = "2026-12-01T00:00:00Z"
+
+[download]
+captured_after = "2024-01-01"
+min_spacing_m = 5
+image_size = "original"
+max_images = 400
+
+[views]
+max_distance_m = 50
+min_aov_deg = 10
+max_aov_deg = 120
+per_building = 3
+crop = "tall"
+
+[references]
+sources = ["helsinki", "osm_tags"]
+primary_floors = "register_storeys"
+
+[evaluation]
+development_share = 0.3
+bootstrap = 2000
+seed = 0
+
+[analysis]
+BUILDING_ANALYSIS_MODEL = "balanced"
+BUILDING_ANALYSIS_TILE_SIZE = "384"
+
+[[runs]]
+id = "geometry"
+kind = "geometry"
+hide_osm_heights = true
+
+# Fits a 16 GB GPU such as the free Colab T4.
+[[runs]]
+id = "qwen3-vl-4b"
+kind = "vlm"
+backend = "transformers"
+model = "Qwen/Qwen3-VL-4B-Instruct"
+protocol = "choices"
+regional_guidance = false
+capture_context = false
+
+# Needs about 18 GB of GPU memory (L4 or better).
+[[runs]]
+id = "qwen3-vl-8b"
+kind = "vlm"
+backend = "transformers"
+model = "Qwen/Qwen3-VL-8B-Instruct"
+protocol = "choices"
+regional_guidance = false
+capture_context = false
+
+# Controls: the same question with another block's building, and with a gray image.
+[[runs]]
+id = "qwen3-vl-4b-donor"
+kind = "vlm"
+backend = "transformers"
+model = "Qwen/Qwen3-VL-4B-Instruct"
+protocol = "floors_choice"
+regional_guidance = false
+capture_context = false
+control = "donor"
+
+[[runs]]
+id = "qwen3-vl-4b-blank"
+kind = "vlm"
+backend = "transformers"
+model = "Qwen/Qwen3-VL-4B-Instruct"
+protocol = "floors_choice"
+regional_guidance = false
+capture_context = false
+control = "blank"

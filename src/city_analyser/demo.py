@@ -216,7 +216,7 @@ def _record_from_osm(dataset_dir: Path, image_id: str, building_id: str) -> dict
     manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     image = next(item for item in manifest["images"] if str(item.get("id")) == image_id)
     longitude, latitude = panorama_coordinates(image)
-    feature = next((item for item in nearby_buildings(latitude, longitude) if item["properties"].get("osm_id") == building_id), None)
+    feature = next((item for item in nearby_buildings(latitude, longitude, tags=True) if item["properties"].get("osm_id") == building_id), None)
     if feature is None:
         raise ValueError(f"{building_id} is not an OpenStreetMap footprint near {image_id}")
     tags = feature["properties"]

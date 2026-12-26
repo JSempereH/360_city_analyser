@@ -77,7 +77,7 @@ def osm_tags(dataset_dir: Path, manifest: dict[str, Any], building_id: str) -> d
         return None
     centroid = shape(view.footprint_geometry).centroid
     for latitude, longitude in ((view.recorded_latitude, view.recorded_longitude), (centroid.y, centroid.x)):
-        for feature in nearby_buildings(latitude, longitude):
+        for feature in nearby_buildings(latitude, longitude, tags=True):
             if feature["properties"].get("osm_id") == building_id:
                 return dict(feature["properties"])
     return None
@@ -101,10 +101,10 @@ def capture_context(image: dict[str, Any] | None) -> str | None:
     return " ".join(parts) or None
 
 
-def load_crops(dataset_dir: Path, building_id: str, images_by_id: dict[str, dict[str, Any]] | None = None) -> list[Crop]:
+def load_crops(dataset_dir: Path, building_id: str, images_by_id: dict[str, dict[str, Any]] | None = None, shape: str = "square") -> list[Crop]:
     """Exported crops of a building, best first; ``images_by_id`` (manifest records) adds the capture context."""
     crops = []
-    for sidecar_path in sorted(crops_directory(dataset_dir, building_id).glob("crop-*.json")):
+    for sidecar_path in sorted(crops_directory(dataset_dir, building_id, shape).glob("crop-*.json")):
         sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
         image_path = sidecar_path.with_suffix(".jpg")
         image_id = str(sidecar["source"]["image_id"])

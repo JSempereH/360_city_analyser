@@ -7,6 +7,9 @@ Files land in the Hugging Face cache layout under ``models/``, which is the
 from __future__ import annotations
 
 import argparse
+import hashlib
+import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from .semantic_segmentation import HIGH_ACCURACY_MODEL_ID
@@ -14,6 +17,23 @@ from .semantic_segmentation import HIGH_ACCURACY_MODEL_ID
 SEGFORMER_CITYSCAPES = {f"b{index}": f"nvidia/segformer-b{index}-finetuned-cityscapes-1024-1024" for index in range(6)}
 MODEL_ALIASES = {**SEGFORMER_CITYSCAPES, "high": HIGH_ACCURACY_MODEL_ID}
 DEFAULT_ALIASES = ("b0", "b1", "b2", "b5", "high")
+
+
+def damaged_weights(model_root: Path, skip: Iterable[str] = ()) -> list[Path]:
+    """Cached weight files whose content is not the one they were published with.
+
+    The Hugging Face cache names each large file after its SHA-256 and does not check it again. A damaged file may still
+    load, and the model then finds nothing without any error. ``skip`` holds the model IDs to leave out.
+    """
+    left_out = {f"models--{model_id.replace('/', '--')}" for model_id in skip}
+    damaged = []
+    for path in sorted(Path(model_root).glob("models--*/blobs/*")):
+        if path.parts[-3] in left_out or not re.fullmatch(r"[0-9a-f]{64}", path.name) or not path.is_file():
+            continue
+        with open(path, "rb") as source:
+            if hashlib.file_digest(source, "sha256").hexdigest() != path.name:
+                damaged.append(path)
+    return damaged
 
 
 def _weight_patterns(api: object, model_id: str, revision: str | None) -> list[str]:

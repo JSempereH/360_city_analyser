@@ -5,7 +5,7 @@ import { editableRings, startFootprintEdit } from "./footprint-editor.mjs";
 import { bearingCenter, buildReviewQueue, preservedIndex, REVIEW_KINDS, stepIndex } from "./review-queue.mjs";
 import { wallHeight, wallPolylines } from "./wall-projection.mjs";
 import { attributeRows, gemRow, observationItems, referenceRow, reviewFormValues, reviewOptions, reviewStatus, setAsideNote } from "./building-card.mjs";
-import { attributeClass, attributeLabel, COLOR_MODES, legendItems } from "./attribute-map.mjs";
+import { attributeClass, attributeLabel, COLOR_MODES, legendItems, modeBuildings } from "./attribute-map.mjs";
 import { DEFAULT_SPEED, startPresentation } from "./presentation.mjs";
 import { answerLine, boldSpans, framingOf, streamEvents, visibleReasoning } from "./assistant.mjs";
 
@@ -1668,7 +1668,7 @@ function attributeStyle(feature, selected) {
   if (mode === "none") return null;
   const osmId = feature.properties?.osm_id;
   const visible = !presentationRevealed || presentationRevealed.has(osmId);
-  const group = visible ? attributeClass(mode, attributeSummary?.buildings?.[osmId]) : null;
+  const group = visible ? attributeClass(mode, modeBuildings(mode, attributeSummary)[osmId]) : null;
   // Buildings the survey has not reached stay faint, so colored ones read as the result.
   if (!group) return { color: selected ? "#fff" : "#898781", fillColor: "#898781", fillOpacity: 0.06, weight: selected ? 3 : 1 };
   return { color: selected ? "#fff" : "#3d3d3a", fillColor: group.color, fillOpacity: group.key === "undetermined" ? 0.3 : 0.72, weight: selected ? 3 : 1 };
@@ -1696,7 +1696,7 @@ function refreshBuildingStyles() {
     const osmId = layer.feature?.properties?.osm_id;
     if (mode === "none" || !osmId) layer.unbindTooltip();
     else if (presentationRevealed && !presentationRevealed.has(osmId)) layer.unbindTooltip();
-    else layer.bindTooltip(attributeLabel(mode, osmId, attributeSummary?.buildings?.[osmId]), { sticky: true, direction: "top" });
+    else layer.bindTooltip(attributeLabel(mode, osmId, modeBuildings(mode, attributeSummary)[osmId]), { sticky: true, direction: "top" });
   });
 }
 
@@ -1710,10 +1710,11 @@ function renderMapLegend() {
   elements.mapLegend.hidden = mode === "none";
   if (mode === "none") return;
   const counts = presentationRevealed ? { buildings: presentationRevealed.size, reviewed: 0 } : attributeSummary?.counts;
-  elements.mapLegendTitle.textContent = counts
+  const compared = mode === "agreement" && attributeSummary ? Object.keys(modeBuildings(mode, attributeSummary)).length : null;
+  elements.mapLegendTitle.textContent = compared !== null ? `${COLOR_MODES[mode]} · ${compared} buildings` : counts
     ? `${COLOR_MODES[mode]} · ${counts.buildings} ${presentationRevealed ? "saved" : "surveyed"}${counts.reviewed ? `, ${counts.reviewed} reviewed` : ""}`
     : `${COLOR_MODES[mode]} · loading...`;
-  const empty = presentationRevealed ? "Colors appear as buildings are saved" : "No building surveyed yet: run city-analyser-survey";
+  const empty = presentationRevealed ? "Colors appear as buildings are saved" : compared !== null ? "Not compared yet: run city-analyser-compare" : "No building surveyed yet: run city-analyser-survey";
   elements.mapLegendItems.replaceChildren(...(items.length ? items : [{ label: counts ? empty : "", color: null }])
     .filter((item) => item.label)
     .map((item) => {

@@ -20,6 +20,7 @@ from .taxonomy import (
     BUILDING_TYPES,
     SURFACE_MATERIALS,
     floors_from_osm,
+    height_from_osm,
     material_from_osm,
     type_from_osm,
     year_from_osm,
@@ -36,6 +37,7 @@ def _tag_prediction(attribute: str, classes: tuple[str, ...], label: str | None,
 
 def osm_prior(building_id: str, tags: Mapping[str, Any]) -> BuildingAttributes:
     floors, year = floors_from_osm(tags.get("building:levels")), year_from_osm(tags.get("start_date"))
+    height = height_from_osm(tags.get("height"))
     predictions = {
         "building_type": _tag_prediction("building_type", BUILDING_TYPES, type_from_osm(tags.get("building")), "building"),
         "surface_material": _tag_prediction("surface_material", SURFACE_MATERIALS, material_from_osm(tags.get("building:material")), "building:material"),
@@ -44,6 +46,7 @@ def osm_prior(building_id: str, tags: Mapping[str, Any]) -> BuildingAttributes:
         "gem_material": abstain_categorical("gem_material", SOURCE, "OpenStreetMap has no structural material tag"),
         "gem_llrs": abstain_categorical("gem_llrs", SOURCE, "OpenStreetMap has no structural system tag"),
         "floors": NumericPrediction("floors", floors, 0.0, SOURCE) if floors is not None else abstain_numeric("floors", SOURCE, "no building:levels tag"),
+        "height_m": NumericPrediction("height_m", round(height, 2), 0.0, SOURCE) if height is not None else abstain_numeric("height_m", SOURCE, "no height tag"),
         "construction_year": NumericPrediction("construction_year", float(year), 0.0, SOURCE) if year is not None else abstain_numeric("construction_year", SOURCE, "no start_date tag"),
     }
     return BuildingAttributes(building_id, "osm-tag-prior", predictions)

@@ -69,3 +69,12 @@ test("review form starts from the card and lists GEM codes by attribute", () => 
   assert.equal(reviewStatus({}), "");
   assert.equal(sourceLabel({ source: "human_review" }), "Reviewed");
 });
+
+test("agreement colors the compared buildings, surveyed or not, and says what differs", () => {
+  const compared = { buildings: {}, agreement: { "way/1": { status: "differ", differs: ["floors: model 4, register_storeys 6"] }, "way/2": { status: "agree", differs: [] } } };
+  assert.deepEqual(legendItems("agreement", compared).map((item) => [item.key, item.count]), [["agree", 1], ["differ", 1]]);
+  assert.equal(attributeLabel("agreement", "way/1", compared.agreement["way/1"]), "way/1 · floors: model 4, register_storeys 6");
+  assert.equal(attributeLabel("agreement", "way/2", compared.agreement["way/2"]), "way/2 · sources agree");
+  assert.equal(attributeLabel("agreement", "way/9", undefined), "way/9 · not compared");
+  assert.deepEqual(legendItems("agreement", { buildings: {} }), []);
+});

@@ -80,6 +80,8 @@ MAX_OBSERVATION_CHARS = 600
 MAX_REASONING_CHARS = 2000
 # Field notes plus the JSON answer.
 MAX_ANSWER_TOKENS = 900
+# A closed question (attributes/choice.py): the letter, with room for a leading blank.
+CHOICE_TOKENS = 4
 
 # A chat message: {"role": "system" | "user" | "assistant", "content": text or parts};
 # a part is {"type": "text", "text": ...} or {"type": "image", "data": jpeg bytes}.
@@ -369,6 +371,46 @@ class OpenAICompatibleClient:
         if not content:
             raise RuntimeError("Model server returned an empty answer (a reasoning model may have spent its budget thinking: set reasoning_effort to none)")
         return str(content)
+
+    def choose(self, images: Sequence[bytes], prompt: str) -> tuple[str, dict[str, float] | None]:
+        """A one-letter answer and the log-probabilities of the tokens it could have been, ``None`` if the server gives none."""
+        message = user_message(images, prompt)
+        try:
+            payload = self._post([message], {"logprobs": True, "top_logprobs": 20, "max_tokens": CHOICE_TOKENS})
+        except HTTPError as error:
+            if error.code not in (400, 422):
+                raise RuntimeError(f"Model server failed ({error.code}): {error.reason}") from error
+            payload = self._post_or_fail([message], {"max_tokens": CHOICE_TOKENS})  # a server without log-probabilities
+        choice = (payload.get("choices") or [{}])[0]
+        text = str((choice.get("message") or {}).get("content") or "")
+        for position in (choice.get("logprobs") or {}).get("content") or []:
+            if str(position.get("token", "")).strip():  # the first token that is not a blank is the answer
+                tokens: dict[str, float] = {}
+                for item in position.get("top_logprobs") or []:
+                    tokens[str(item["token"])] = float(item["logprob"])
+                return text, tokens or None
+        return text, None
+
+    def _post(self, messages: Sequence[Message], fields: dict[str, Any]) -> dict[str, Any]:
+        request = self._request(messages, False)
+        body = {**json.loads(request.data), **fields}  # type: ignore[arg-type]
+        request.data = json.dumps(body).encode("utf-8")
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:  # noqa: S310 - administrator-configured endpoint
+                payload = json.loads(response.read().decode("utf-8"))
+        except HTTPError:
+            raise
+        except (OSError, URLError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise RuntimeError(f"Model server returned no usable answer: {error}") from error
+        if not isinstance(payload, dict):
+            raise RuntimeError("Model server returned no usable answer")
+        return payload
+
+    def _post_or_fail(self, messages: Sequence[Message], fields: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._post(messages, fields)
+        except HTTPError as error:
+            raise RuntimeError(f"Model server failed ({error.code}): {error.reason}") from error
 
     def stream(self, messages: Sequence[Message]) -> Iterator[str]:
         """Text chunks as the server generates them (server-sent events)."""

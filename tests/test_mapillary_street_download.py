@@ -196,6 +196,36 @@ class CityScaleDownloadTests(unittest.TestCase):
         self.assertEqual((min(t[0] for t in tiles), min(t[1] for t in tiles), max(t[2] for t in tiles), max(t[3] for t in tiles)), box)
         self.assertEqual(tile_bbox((0.0, 0.0, 0.05, 0.05)), [(0.0, 0.0, 0.05, 0.05)])
 
+    def test_a_box_too_dense_for_the_service_is_asked_in_quarters(self):
+        from city_analyser import mapillary_street_download as module
+
+        def answer(url, params):
+            west, south, east, _ = (float(value) for value in params["bbox"].split(","))
+            if east - west > 0.6:
+                raise module.ServiceUnavailable("HTTP Error 500")
+            return {"data": [{"id": "shared"}, {"id": f"{west:.2f},{south:.2f}"}]}
+
+        with patch.object(module, "request_json", side_effect=answer), patch.object(module, "status"):
+            images = module.fetch_images("token", (0.0, 0.0, 1.0, 1.0), ("id",), 1)
+        self.assertEqual(sorted(image["id"] for image in images), ["0.00,0.00", "0.00,0.50", "0.50,0.00", "0.50,0.50", "shared"])
+        with patch.object(module, "request_json", side_effect=module.ServiceUnavailable("down")) as down, patch.object(module, "status"):
+            with self.assertRaises(module.ServiceUnavailable):
+                module.fetch_images("token", (0.0, 0.0, 1.0, 1.0), ("id",), 1)
+        self.assertEqual(down.call_count, module.MAX_SPLITS + 1)  # it gives up at the first smallest box
+
+    def test_a_list_cut_at_the_limit_is_asked_in_quarters(self):
+        from city_analyser import mapillary_street_download as module
+
+        places = [(index % 10 / 10 + 0.01, index // 10 / 10 + 0.01) for index in range(100)]
+
+        def answer(url, params):
+            west, south, east, north = (float(value) for value in params["bbox"].split(","))
+            inside = [{"id": f"{x:.2f},{y:.2f}"} for x, y in places if west <= x < east and south <= y < north]
+            return {"data": inside[:30]}  # no word that there are more
+
+        with patch.object(module, "request_json", side_effect=answer), patch.object(module, "status"), patch.object(module, "PAGE_LIMIT", 30):
+            self.assertEqual(len(module.fetch_images("token", (0.0, 0.0, 1.0, 1.0), ("id",), None)), 100)
+
     def test_grid_selection_matches_the_all_pairs_rule_and_deduplicates_across_tiles(self):
         import random
 

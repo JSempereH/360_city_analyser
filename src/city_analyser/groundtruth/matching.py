@@ -51,6 +51,40 @@ def match(osm: dict[str, Any], reference: dict[str, Any], min_iou: float = MIN_I
                   if iou >= min_iou and best_reference[key][0] == osm_id)
 
 
+def unmatched(osm: dict[str, Any], reference: dict[str, Any], pairs: list[tuple[str, str, float]]) -> dict[str, dict[str, Any]]:
+    """Why each OSM footprint without a pair has none, with the reference buildings it overlaps.
+
+    ``one_to_many``: at least two reference buildings lie mostly inside it. ``many_to_one``: it lies mostly inside
+    a larger one. ``low_overlap``: neither. ``no_counterpart``: it overlaps none by a tenth of either area.
+    """
+    matched = {osm_id for osm_id, _, _ in pairs}
+    keys = list(reference)
+    tree = STRtree([reference[key]["geometry"] for key in keys])
+    out: dict[str, dict[str, Any]] = {}
+    for osm_id, geometry in osm.items():
+        if osm_id in matched:
+            continue
+        candidates = []
+        for index in tree.query(geometry):
+            other = reference[keys[int(index)]]["geometry"]
+            shared = geometry.intersection(other).area
+            inside, covers = (shared / area if area else 0.0 for area in (geometry.area, other.area))
+            if max(inside, covers) >= 0.1:
+                candidates.append({"reference": keys[int(index)], "iou": round(shared / geometry.union(other).area, 4),
+                                   "osm_share": round(inside, 4), "reference_share": round(covers, 4)})
+        candidates.sort(key=lambda item: (-item["iou"], item["reference"]))
+        if not candidates:
+            kind = "no_counterpart"
+        elif sum(item["reference_share"] >= 0.5 for item in candidates) >= 2:
+            kind = "one_to_many"
+        elif any(item["osm_share"] >= 0.5 for item in candidates):
+            kind = "many_to_one"
+        else:
+            kind = "low_overlap"
+        out[osm_id] = {"kind": kind, "candidates": candidates}
+    return out
+
+
 def dataset_footprints(dataset_dir: Path) -> dict[str, dict[str, Any]]:
     """OSM footprints (GeoJSON geometry) of the buildings the dataset's analyses name."""
     footprints: dict[str, dict[str, Any]] = {}
@@ -84,6 +118,6 @@ def projected_area(points: list[tuple[float, float]], epsg: int, margin_m: float
                      max(x for x, _ in projected) + margin_m, max(y for _, y in projected) + margin_m)
 
 
-def projected_footprints(dataset_dir: Path, forward: Callable[..., Any]) -> dict[str, Any]:
+def projected_footprints(dataset_dir: Path, forward: Callable[..., Any], footprints: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The dataset's OSM footprints as shapely geometries in the CRS ``forward`` projects to."""
-    return {osm_id: transform(forward, shape(geometry)) for osm_id, geometry in dataset_footprints(dataset_dir).items()}
+    return {osm_id: transform(forward, shape(geometry)) for osm_id, geometry in (dataset_footprints(dataset_dir) if footprints is None else footprints).items()}

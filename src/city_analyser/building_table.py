@@ -73,7 +73,7 @@ def _building_parts(building_id: str) -> tuple[str, str, str | None]:
     return parts[0], parts[1], f"{parts[0]}/{parts[1]}" if len(parts) > 2 else None
 
 
-def _current_analyses(
+def current_analyses(
     data_root: Path, dataset_id: str, images: list[dict[str, Any]], verify: bool,
 ) -> tuple[list[tuple[dict[str, Any], dict[str, Any], str]], dict[str, int]]:
     """``(image, analysis, sha256 of its JSON)`` for every current analysis, plus counts.
@@ -132,6 +132,7 @@ def collect_buildings(
                 "image_id": str(image["id"]), "captured_at_ms": image.get("captured_at_ms") if isinstance(image.get("captured_at_ms"), int) else None,
                 "observed_fraction": round(fraction, 6), "projection_coverage": round(float(coverage), 4), "score": round(score, 8),
                 "quality_flags": flags, "usable": not flags and fraction >= min_observed_fraction,
+                "mask_ok": bool((item.get("mask_quality") or {}).get("ok", True)),
                 "geometry": item.get("footprint_geometry"), "osm_version": item.get("osm_version"), "correction": item.get("footprint_correction"),
             })
     return buildings
@@ -300,7 +301,7 @@ def export_buildings(
         raise ValueError("an OpenQuake exposure needs the attributes of a --provider (merged takes what the viewer card shows)")
     dataset_dir = (data_root / dataset_id).resolve()
     images = [image for image in dataset_manifest(data_root, dataset_id)["images"] if isinstance(image, dict) and image.get("local_file")]
-    analyses, panorama_counts = _current_analyses(data_root, dataset_id, images, verify)
+    analyses, panorama_counts = current_analyses(data_root, dataset_id, images, verify)
     rows = build_rows(collect_buildings(analyses, min_observed_fraction))
     for row in rows:
         payload = None

@@ -41,6 +41,7 @@ from .osm_footprints import (
     building_height_source,
     facade_bottom_height,
     facade_render_height,
+    heights_hidden,
     nearby_buildings,
 )
 from .pose_corrections import pose_correction
@@ -555,6 +556,8 @@ def analysis_configuration() -> dict[str, Any]:
         "perspective_fov_degrees": PERSPECTIVE_FOV_DEGREES,
         "instances": instance_settings().as_configuration(),
         "quality_thresholds": quality_thresholds(),
+        # Only when set, so analyses made before the setting existed stay current.
+        **({"osm_heights": "hidden"} if heights_hidden() else {}),
     }
 
 

@@ -7,7 +7,10 @@ buildings once, reads only those inside the dataset's area (streaming, so
 memory stays low for large cities) and matches them one to one with the
 dataset's OSM footprints: a pair must be each other's best match and overlap
 with an intersection over union of at least ``MIN_IOU``. Unmatched footprints
-are left out, never guessed.
+are listed apart with the reason, never guessed.
+
+Each match keeps two storey counts: ``cadastre_max`` over all the parts, and
+``cadastre_street`` over the parts on the photographed walls (``frontage``).
 
 Data: Dirección General del Catastro, INSPIRE download service (free of
 charge, with attribution to the D. G. del Catastro as author and owner).
@@ -27,6 +30,12 @@ from xml.etree import ElementTree
 
 from shapely.geometry import MultiPolygon, Polygon
 
+from ..analysis_cache import atomic_write_bytes
+from ..datasets import dataset_manifest
+from ..multi_view_analysis import panorama_coordinates
+from ..osm_footprints import buildings_in_reach, osm_cell
+from ..osm_snapshot import cached_buildings
+from .frontage import street_floors, visible_walls
 from .matching import (
     MIN_IOU,
     match,
@@ -34,8 +43,11 @@ from .matching import (
     panorama_points,
     projected_area,
     projected_footprints,
+    unmatched,
 )
 
+# 2: storeys on the street, dates and unmatched footprints. Version 1 files (without this field) still load.
+REFERENCE_VERSION = 2
 FEED_URL = "https://www.catastro.hacienda.gob.es/INSPIRE/buildings/ES.SDGC.BU.atom.xml"
 ATTRIBUTION = "Dirección General del Catastro, INSPIRE buildings (author and owner of the information)"
 USE_TO_TYPE = {"3_industrial": "industrial", "4_1_office": "office", "4_2_retail": "retail", "4_3_publicServices": "public"}
@@ -140,7 +152,10 @@ def _polygon(element: ElementTree.Element) -> Any:
 
 
 def read_buildings(zip_path: Path, bbox: tuple[float, float, float, float]) -> dict[str, dict[str, Any]]:
-    """Cadastral buildings intersecting ``bbox`` (in the file's projected CRS), with storeys from their parts."""
+    """Cadastral buildings intersecting ``bbox`` (in the file's projected CRS), with storeys from their parts.
+
+    ``floors`` is the maximum over the parts; ``parts`` keeps each one with storeys above ground, and its geometry when it has one.
+    """
     west, south, east, north = bbox
     buildings: dict[str, dict[str, Any]] = {}
     with zipfile.ZipFile(zip_path) as archive:
@@ -158,11 +173,15 @@ def read_buildings(zip_path: Path, bbox: tuple[float, float, float, float]) -> d
                 if not reference or geometry is None:
                     continue
                 year = _YEAR.match(_child_text(element, "beginning") or "")
+                last_year = _YEAR.match(_child_text(element, "end") or "")
                 dwellings = _child_text(element, "numberOfDwellings")
                 buildings[reference] = {
                     "geometry": geometry, "use": _child_text(element, "currentUse"),
                     "construction_year": int(year.group(1)) if year and int(year.group(1)) >= 1000 else None,
-                    "dwellings": int(dwellings) if dwellings and dwellings.isdigit() else None, "floors": None,
+                    "dwellings": int(dwellings) if dwellings and dwellings.isdigit() else None, "floors": None, "parts": [],
+                    # The latest construction date on record: a later year than the first one is an alteration or an extension.
+                    "last_construction_year": int(last_year.group(1)) if last_year and int(last_year.group(1)) >= 1000 else None,
+                    "record_date": (_child_text(element, "beginLifespanVersion") or "")[:10] or None,
                 }
         part_file = next((name for name in names if name.endswith(".buildingpart.gml")), None)
         if part_file:
@@ -173,6 +192,8 @@ def read_buildings(zip_path: Path, bbox: tuple[float, float, float, float]) -> d
                     floors = _child_text(element, "numberOfFloorsAboveGround")
                     if building is not None and floors and floors.isdigit():
                         building["floors"] = max(building["floors"] or 0, int(floors)) or None
+                        if int(floors) > 0 and (geometry := _polygon(element)) is not None:
+                            building["parts"].append({"floors": int(floors), "geometry": geometry})
     return buildings
 
 
@@ -182,7 +203,27 @@ def building_type(use: str | None, dwellings: int | None) -> str | None:
     return USE_TO_TYPE.get(use or "")
 
 
-def build_reference(data_root: Path, dataset_id: str, cache_dir: Path, *, min_iou: float = MIN_IOU, log: Callable[[str], None] = print) -> dict[str, Any]:
+def released_at(zip_path: Path) -> str | None:
+    """Date of the cadastral files, from the archive: what the cadastre said on that day."""
+    with zipfile.ZipFile(zip_path) as archive:
+        dates = [info.date_time for info in archive.infolist() if info.filename.endswith(".building.gml")]
+    return "{:04d}-{:02d}-{:02d}".format(*dates[0][:3]) if dates else None
+
+
+def _photographed_walls(data_root: Path, dataset_id: str, forward: Callable[..., Any], log: Callable[[str], None]) -> dict[str, Any]:
+    images = dataset_manifest(data_root, dataset_id)["images"]
+    cells, missing = cached_buildings(images)
+    if missing:
+        log(f"No cached OSM footprints for {len(missing)} cells ({', '.join(missing[:5])}): their panoramas do not count for the storeys on the street. "
+            "Analyze the dataset, or run from the folder that holds data/.osm-cache.")
+    positions = sorted({coordinates for image in images if (coordinates := panorama_coordinates(image))})
+    return visible_walls(((longitude, latitude, buildings_in_reach(cells[cell], latitude, longitude)) for longitude, latitude in positions
+                          if (cell := osm_cell(latitude, longitude)) in cells), forward)
+
+
+def build_reference(data_root: Path, dataset_id: str, cache_dir: Path, *, min_iou: float = MIN_IOU, log: Callable[[str], None] = print,
+                    footprints: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Match and write the reference. ``footprints`` are the OSM geometries to match before any analysis names them."""
     dataset_dir = data_root / dataset_id
     points = panorama_points(data_root, dataset_id)
     longitude, latitude = median_point(points)
@@ -191,22 +232,25 @@ def build_reference(data_root: Path, dataset_id: str, cache_dir: Path, *, min_io
     archive = download(municipality["url"], cache_dir)
     forward, bounds = projected_area(points, municipality["epsg"])
     cadastre = read_buildings(archive, bounds)
-    osm = projected_footprints(dataset_dir, forward)
+    osm = projected_footprints(dataset_dir, forward, footprints)
     pairs = match(osm, cadastre, min_iou)
+    walls = _photographed_walls(data_root, dataset_id, forward, log)
     buildings = {}
     for osm_id, reference, iou in pairs:
         record = cadastre[reference]
+        street = street_floors(osm[osm_id], walls.get(osm_id, []), record["parts"])
         buildings[osm_id] = {
             "reference": reference, "iou": iou, "floors": record["floors"], "construction_year": record["construction_year"],
             "use": record["use"], "dwellings": record["dwellings"], "building_type": building_type(record["use"], record["dwellings"]),
+            "cadastre_max": record["floors"], "cadastre_street": street["floors"], "street": {key: street[key] for key in ("spread", "frontage_m", "by_floors", "reason")},
+            "last_construction_year": record["last_construction_year"], "record_date": record["record_date"],
         }
     result = {
-        "source": "catastro", "dataset": dataset_id, "municipality": {key: municipality[key] for key in ("code", "name", "url")},
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"), "attribution": ATTRIBUTION,
+        "schema_version": REFERENCE_VERSION, "source": "catastro", "dataset": dataset_id, "municipality": {key: municipality[key] for key in ("code", "name", "url")},
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"), "released_at": released_at(archive), "attribution": ATTRIBUTION,
         "match": {"min_iou": min_iou, "osm_footprints": len(osm), "cadastral_buildings_in_area": len(cadastre), "matched": len(buildings)},
-        "buildings": buildings,
+        "buildings": buildings, "unmatched": unmatched(osm, cadastre, pairs),
     }
     output = dataset_dir / "groundtruth" / "catastro.json"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_bytes(output, (json.dumps(result, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     return result

@@ -66,6 +66,23 @@ class TransformersVLM:
             answers.extend(self._generate([[user_message(images, prompt)] for images, prompt in requests[start:start + self.batch_size]]))
         return answers
 
+    def choose(self, images: Sequence[bytes], prompt: str) -> tuple[str, dict[str, float]]:
+        """The next token and the log-probabilities of the most likely ones: a closed question is answered by its first token."""
+        inputs = self._inputs([[user_message(images, prompt)]])
+        try:
+            with self.torch.inference_mode():
+                output = self.model.generate(**inputs, max_new_tokens=1, do_sample=False, output_logits=True, return_dict_in_generate=True)
+        except (self.torch.cuda.OutOfMemoryError, ValueError) as error:
+            if self.device.startswith("cuda"):
+                self.torch.cuda.empty_cache()
+            raise RuntimeError(f"{self.model_id} failed: {type(error).__name__}: {error}") from error
+        values, tokens = self.torch.log_softmax(output.logits[0][0].float(), dim=-1).topk(40)
+        found: dict[str, float] = {}
+        for token, value in zip(tokens.tolist(), values.tolist()):
+            text = self.processor.decode([token])
+            found[text] = max(value, found.get(text, value))
+        return self.processor.decode(output.sequences[0, -1:], skip_special_tokens=True).strip(), found
+
     def chat(self, messages: Sequence[Message]) -> str:
         return self._generate([messages])[0]
 

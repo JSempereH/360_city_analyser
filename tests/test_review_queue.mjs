@@ -51,3 +51,14 @@ test("bearing centers wrap across north", () => {
   assert.equal(bearingCenter([350, 20]), 5);
   assert.equal(bearingCenter([10, 30]), 20);
 });
+
+test("disagreements between sources are queued by their gap, and only them", () => {
+  const summary = { dataset: "city", buildings: {}, agreement: {
+    "way/1": { status: "differ", image: "5", weight: 1.5, differs: ["floors: model 4, register_storeys 6"] },
+    "way/2": { status: "agree", image: "5", weight: 0, differs: [] },
+    "way/3": { status: "differ", image: null, weight: 4, differs: ["floors: model 2, register_storeys 6"] },
+  } };
+  const queue = buildReviewQueue([], null, { kind: "disagreement" }, summary);
+  assert.deepEqual(queue.map((item) => [item.osmId, item.image]), [["way/3", null], ["way/1", "5"]]);
+  assert.equal(queue[1].detail, "floors: model 4, register_storeys 6");
+});

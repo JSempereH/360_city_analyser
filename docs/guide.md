@@ -288,7 +288,7 @@ The archive holds the analyses, crops, model answers, index and survey state (an
 
 ## Experiments
 
-To know whether a model is worth using, score it against reference data: the Spanish cadastre (storeys, year, use), the French building database BDNB (wall material, storeys, year, use), an evaluation set of buildings an engineer labeled in the viewer's blind mode (the only reference for the structure; only the attributes labeled there count) and OSM tags. An experiment file in `experiments/` names a dataset, the reference sources and the runs to compare (the OSM-tag prior, models with and without the regional guidance, answers already saved by a survey):
+To know whether a model is worth using, score it against reference data: the Spanish cadastre (storeys, year, use), the French building database BDNB (wall material, storeys, year, use), the Helsinki building register (storeys, year, use, facade material), an evaluation set of buildings an engineer labeled in the viewer's blind mode (the only reference for the structure; only the attributes labeled there count) and OSM tags. An experiment file in `experiments/` names a dataset, the reference sources and the runs to compare (the OSM-tag prior, models with and without the regional guidance, answers already saved by a survey):
 
 ```bash
 uv run city-analyser-groundtruth catastro valencia-ciutat-vella  # match footprints to the cadastre
@@ -298,6 +298,8 @@ uv run city-analyser-experiment run experiments/valencia-pilot.toml
 Runs go to `data/<dataset>/experiments/<name>/<run>/` and never change what the viewer shows; the report (`report.html`, `.md`, `.json`) compares coverage, accuracy, macro F1, error and bias per attribute and source.
 
 ### Validating against official references
+
+To see all the sources side by side for every building, and why two of them differ, run `city-analyser-compare <dataset>`: see [Neighbourhood comparison](campaign.md). To measure a whole neighborhood and score it, use [`city-analyser-campaign`](neighborhood-campaign.md).
 
 The cadastre says nothing about the structure. In France the BDNB (CSTB, Licence Ouverte 2.0) gives, per building group, the wall materials twice: as declared in the land tax files and as recorded by an energy assessor (DPE). `city-analyser-groundtruth bdnb <dataset>` finds the department from the panoramas, downloads its extract once (a few hundred MB, kept as a GeoPackage in `data/.groundtruth-cache`), reads only the area and matches the footprints one to one, like the cadastre. Each source's wall becomes a family (stone, brick, concrete, cast concrete, concrete block, wood, earth) and then GEM codes: masonry is `MUR/LWAL`, cast concrete walls `CR/LWAL`, other concrete `CR` with no system, wood `W`. Concrete block gets no material, because the sources do not say whether it is confined.
 

@@ -271,7 +271,7 @@ class ReviewTests(SurveyWorkspace):
     def test_the_dataset_report_counts_what_the_card_shows_and_scores_the_model_on_blind_labels(self):
         from city_analyser.attributes.review import save_review
         from city_analyser.building_table import (
-            _current_analyses,
+            current_analyses,
             build_rows,
             collect_buildings,
             coverage_report,
@@ -294,7 +294,7 @@ class ReviewTests(SurveyWorkspace):
         self.assertIn("report.html", manifest["files"])
 
         images = [image for image in dataset_manifest(self.root / "data", fixture.DATASET)["images"] if image.get("local_file")]
-        analyses, counts = _current_analyses(self.root / "data", fixture.DATASET, images, False)
+        analyses, counts = current_analyses(self.root / "data", fixture.DATASET, images, False)
         rows = build_rows(collect_buildings(analyses, 0.005))
         coverage = coverage_report(fixture.DATASET, rows, counts, len(images), None, 0.005)
         data = report_data(self.root / "data", fixture.DATASET, rows, coverage, images, analyses, "2026-12-13T10:00:00Z")

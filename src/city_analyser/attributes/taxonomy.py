@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..osm_footprints import parse_height
+
 TAXONOMY_VERSION = "openfacades-v1+gem-v3"
 BUILDING_TYPES = ("apartments", "house", "retail", "office", "hotel", "industrial", "religious", "education", "public", "garage")
 SURFACE_MATERIALS = ("brick", "wood", "concrete", "metal", "stone", "glass", "plaster")
@@ -36,7 +38,7 @@ def gem_taxonomy_string(material: str | None, llrs: str | None, floors: float | 
     return f"{material or 'MAT99'}/{llrs or 'L99'}/{height}"
 
 
-NUMERIC_ATTRIBUTES = ("floors", "construction_year")
+NUMERIC_ATTRIBUTES = ("floors", "height_m", "construction_year")
 ALL_ATTRIBUTES = (*CATEGORICAL_ATTRIBUTES, *NUMERIC_ATTRIBUTES)
 
 # OSM ``building=*`` values that name a class unambiguously. ``yes`` and
@@ -75,6 +77,12 @@ def floors_from_osm(value: Any) -> float | None:
     except ValueError:
         return None
     return floors if floors >= 0 and floors == floors else None
+
+
+def height_from_osm(value: Any) -> float | None:
+    """Meters from the explicit ``height`` tag ("12", "12 m", "40 ft"). ``building:levels`` is never turned into a height."""
+    height = parse_height(value)
+    return height if height else None
 
 
 def year_from_osm(value: Any) -> int | None:

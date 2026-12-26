@@ -35,19 +35,26 @@ CROP_SCHEMA_VERSION = 1
 DEFAULT_CROP_SIZE = 448
 DEFAULT_CROPS_PER_BUILDING = 3
 OTHER_BUILDING_FILL = 127
+SHAPES = ("square", "tall")
+# The tall crop (after BuildScale): a cylindrical window from the street to the roof, with equal degrees per pixel both ways.
+TALL_SIZE = (640, 1000)
+TALL_FOV_DEG = (90.0, 140.0)
+TALL_PITCH_DEG = 15.0
+# Other buildings stay visible this close to the target, so a mask cut short does not hide its edge.
+TALL_MARGIN_DEG = 3.0
 
 
-def crops_directory(dataset_dir: Path, building_id: str) -> Path:
-    return dataset_dir / "crops" / Path(*building_parts(building_id))
+def crops_directory(dataset_dir: Path, building_id: str, shape: str = "square") -> Path:
+    return dataset_dir / ("crops" if shape == "square" else f"crops-{shape}") / Path(*building_parts(building_id))
 
 
 # Next to a building's crops: the views left out because their mask was flagged, with the reasons.
 SET_ASIDE_FILE = "set-aside.json"
 
 
-def set_aside_views(dataset_dir: Path, building_id: str) -> list[dict[str, Any]]:
+def set_aside_views(dataset_dir: Path, building_id: str, shape: str = "square") -> list[dict[str, Any]]:
     """``[{"image_id", "rank", "reasons"}]`` of the views a crop export left out, or ``[]``."""
-    path = crops_directory(dataset_dir, building_id) / SET_ASIDE_FILE
+    path = crops_directory(dataset_dir, building_id, shape) / SET_ASIDE_FILE
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -73,7 +80,6 @@ def analyzed_building_ids(dataset_dir: Path) -> list[str]:
 
 
 def _render(panorama: Any, id_mask: Any, view: RankedView, size: int, mask_others: bool) -> bytes:
-    import io
     import math
 
     yaw, pitch, fov = math.radians(view.evidence.yaw_deg), math.radians(view.evidence.pitch_deg), view.evidence.fov_deg
@@ -84,9 +90,37 @@ def _render(panorama: Any, id_mask: Any, view: RankedView, size: int, mask_other
         other = (labels > 0) & (labels != view.evidence.mask_ordinal)
         tile = tile.copy()
         tile[other] = OTHER_BUILDING_FILL
+    return _jpeg(tile)
+
+
+def _jpeg(tile: Any) -> bytes:
+    import io
+
     output = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(tile)).save(output, format="JPEG", quality=92, optimize=True)
     return output.getvalue()
+
+
+def render_tall(panorama: Any, id_mask: Any, yaw_deg: float, ordinal: int, mask_others: bool) -> tuple[bytes, dict[str, Any]]:
+    """The tall crop of a building and what it holds: whether its mask ends inside the crop at the top, the bottom and the sides."""
+    from scipy import ndimage
+
+    width, height = TALL_SIZE
+    longitudes = np.radians(yaw_deg + ((np.arange(width, dtype=np.float32) + 0.5) / width - 0.5) * TALL_FOV_DEG[0])
+    latitudes = np.radians(TALL_PITCH_DEG + (0.5 - (np.arange(height, dtype=np.float32) + 0.5) / height) * TALL_FOV_DEG[1])
+    rays = np.meshgrid(longitudes, latitudes)
+    tile, _, _ = sample_rays(panorama, rays)
+    labels, _, _ = sample_rays(id_mask, rays)
+    target = labels == ordinal
+    if mask_others:
+        reach = TALL_MARGIN_DEG * width / TALL_FOV_DEG[0]
+        near = ndimage.distance_transform_edt(~target) <= reach if target.any() else target
+        tile = tile.copy()
+        tile[(labels > 0) & ~target & ~near] = OTHER_BUILDING_FILL
+    rows, columns = target.any(axis=1), target.any(axis=0)
+    seen = {"roof_line_inside": bool(rows.any() and not rows[0]), "base_inside": bool(rows.any() and not rows[-1]),
+            "sides_inside": bool(columns.any() and not columns[0] and not columns[-1]), "target_share": round(float(target.mean()), 4)}
+    return _jpeg(tile), seen
 
 
 def _sidecar(dataset_id: str, building_id: str, view: RankedView, file_name: str, digest: str, size: int, mask_others: bool, credit: str) -> dict[str, Any]:
@@ -124,6 +158,7 @@ def export_building_crops(
     keep_flagged_masks: bool = False,
     clean_views: dict[str, set[str]] | None = None,
     only_views: dict[str, set[str]] | None = None,
+    shape: str = "square",
 ) -> dict[str, Any]:
     """Write the top ``per_building`` crops of each building; returns counts and the buildings without evidence.
 
@@ -134,6 +169,8 @@ def export_building_crops(
     gets no crop.
     """
 
+    if shape not in SHAPES:
+        raise ValueError(f"unknown crop shape {shape!r} (one of {', '.join(SHAPES)})")
     dataset_dir = (data_root / dataset_id).resolve()
     manifest = dataset_manifest(data_root, dataset_id)
     wanted = analyzed_building_ids(dataset_dir) if building_ids is None else sorted(set(building_ids))
@@ -178,18 +215,25 @@ def export_building_crops(
             with Image.open(dataset_dir / view.evidence.id_mask_relative_path) as source:
                 id_mask = np.asarray(source)
             loaded_id = view.evidence.image_id
-        content = _render(panorama, id_mask, view, size, mask_others)
-        directory = crops_directory(dataset_dir, building_id)
+        seen = None
+        if shape == "tall":
+            content, seen = render_tall(panorama, id_mask, view.evidence.yaw_deg, view.evidence.mask_ordinal, mask_others)
+        else:
+            content = _render(panorama, id_mask, view, size, mask_others)
+        directory = crops_directory(dataset_dir, building_id, shape)
         name = f"crop-{view.rank:02d}-{view.evidence.image_id}.jpg"
         atomic_write_bytes(directory / name, content)
         sidecar = _sidecar(dataset_id, building_id, view, name, hashlib.sha256(content).hexdigest(), size, mask_others, imagery_credit([records[view.evidence.image_id]]))
+        if seen is not None:
+            sidecar["crop"].update(size=list(TALL_SIZE), shape="tall", panorama_width=int(panorama.shape[1]), **seen)
+            sidecar["view"].update(pitch_deg=TALL_PITCH_DEG, fov_deg=TALL_FOV_DEG[0], vertical_fov_deg=TALL_FOV_DEG[1], projection="cylindrical", framing_basis="fixed_window")
         atomic_write_bytes((directory / name).with_suffix(".json"), (json.dumps(sidecar, indent=2) + "\n").encode("utf-8"))
         kept[building_id].update((name, Path(name).with_suffix(".json").name))
         written += 1
     # Crops of an earlier ranking (another rank, a panorama that lost the
     # building) would otherwise be read as current evidence.
     for building_id, names in kept.items():
-        directory = crops_directory(dataset_dir, building_id)
+        directory = crops_directory(dataset_dir, building_id, shape)
         for stale in (*directory.glob("crop-*.jpg"), *directory.glob("crop-*.json")):
             if stale.name not in names:
                 stale.unlink(missing_ok=True)

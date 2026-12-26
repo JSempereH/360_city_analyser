@@ -26,12 +26,13 @@ import re
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from .analysis_cache import atomic_write_bytes
 from .building_analysis import ANALYSIS_VERSION, panorama_analysis_files
-from .footprint_corrections import footprints_sha256
+from .footprint_corrections import apply_corrections, footprints_sha256
 from .multi_view_analysis import panorama_coordinates
 from .osm_footprints import (
     cell_buildings,
@@ -46,6 +47,34 @@ from .osm_footprints import (
 ATTEMPTS = 3
 RETRY_SECONDS = 20
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def cached_buildings(images: Iterable[dict[str, Any]]) -> tuple[dict[tuple[int, int], list[dict[str, Any]]], list[str]]:
+    """``({cell: buildings}, [missing cells])`` around the panoramas, from the disk snapshots only.
+
+    Unlike ``nearby_buildings`` this never downloads, whatever a snapshot's age, so a comparison made
+    months later reads the footprints and tags the analyses used. Accepted corrections are applied.
+    """
+    names = sorted({osm_cell(coordinates[1], coordinates[0]) for image in images if (coordinates := panorama_coordinates(image))})
+    cells, missing = {}, []
+    for cell in names:
+        snapshot = read_osm_cell(*cell)
+        if snapshot is None:
+            missing.append(f"{cell[0]}_{cell[1]}")
+        else:
+            cells[cell] = apply_corrections(snapshot["features"])
+    return cells, missing
+
+
+def snapshot_features(images: Iterable[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """``({building: feature}, [missing cells])`` around the panoramas; the newest OSM version where cells overlap."""
+    cells, missing = cached_buildings(images)
+    features: dict[str, dict[str, Any]] = {}
+    for feature in (feature for cell in cells.values() for feature in cell):
+        known = features.setdefault(feature["properties"]["osm_id"], feature)
+        if (feature["properties"].get("osm_version") or 0) > (known["properties"].get("osm_version") or 0):
+            features[feature["properties"]["osm_id"]] = feature
+    return {osm_id: features[osm_id] for osm_id in sorted(features)}, missing
 
 
 def dataset_analyses(dataset_dir: Path) -> list[tuple[dict[str, Any], tuple[float, float]]]:

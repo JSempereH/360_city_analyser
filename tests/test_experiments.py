@@ -229,6 +229,21 @@ regional_guidance = false
         folder = write_report(self.root / "data", config)
         self.assertTrue((folder / "report.html").read_text().startswith("<!doctype html>"))
 
+    def test_every_reference_source_can_be_reported(self):
+        from city_analyser.experiments.report import SOURCE_NOTES
+        from city_analyser.groundtruth import SOURCES
+
+        self.assertEqual(set(SOURCE_NOTES), set(SOURCES))
+        reference = {"buildings": {"way/101": {"floors": 3, "note": "before_1981"}, "way/103": {"floors": 5, "note": None}}}
+        (self.dataset_dir / "groundtruth" / "helsinki.json").write_text(json.dumps(reference))
+        path = self.root / "default.toml"
+        path.write_text(f'name = "default"\ndataset = "{fixture.DATASET}"\n\n[[runs]]\nid = "prior"\nkind = "prior"\n')  # no truth key: every source
+        config = load_config(path)
+        run_experiment(self.root / "data", config, log=lambda _: None)
+        report = build_report(self.root / "data", config)
+        self.assertEqual(report["truth"]["helsinki"]["groups"], {"no register warning": 1, "register warns (before 1981 or no year)": 1})
+        self.assertIn("## Against helsinki (2 buildings)", to_markdown(report))
+
     def test_the_bdnb_reference_matches_footprints_and_scores_material_by_agreement(self):
         from pyproj import Transformer
         from shapely.geometry import shape

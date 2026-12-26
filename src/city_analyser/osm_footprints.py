@@ -57,7 +57,7 @@ def _parse_osm_number(value: object) -> tuple[float, str] | None:
     return float(match.group(1).replace(",", ".")), match.group(2).lower()
 
 
-def _parse_height(value: object) -> float | None:
+def parse_height(value: object) -> float | None:
     parsed = _parse_osm_number(value)
     if parsed is None:
         return None
@@ -78,7 +78,7 @@ def _parse_levels(value: object) -> float | None:
 
 
 def building_height_source(properties: dict[str, Any]) -> str:
-    explicit = _parse_height(properties.get("height"))
+    explicit = parse_height(properties.get("height"))
     if explicit is not None:
         return "height"
     levels = _parse_levels(properties.get("building:levels"))
@@ -88,7 +88,7 @@ def building_height_source(properties: dict[str, Any]) -> str:
 
 
 def building_height(properties: dict[str, Any]) -> float:
-    explicit = _parse_height(properties.get("height"))
+    explicit = parse_height(properties.get("height"))
     if explicit is not None:
         return explicit
     levels = _parse_levels(properties.get("building:levels"))
@@ -101,7 +101,7 @@ def facade_render_height(properties: dict[str, Any]) -> float:
 
 
 def facade_bottom_height(properties: dict[str, Any]) -> float:
-    explicit = _parse_height(properties.get("min_height"))
+    explicit = parse_height(properties.get("min_height"))
     if explicit is not None:
         return explicit
     levels = _parse_levels(properties.get("building:min_level"))
@@ -296,16 +296,30 @@ def _download_buildings_from_osm_api(latitude: float, longitude: float, radius_m
 
 def _download_buildings(latitude: float, longitude: float, radius_m: float, date: str | None = None) -> tuple[dict[str, Any], ...]:
     """Buildings around a point from Overpass; ``date`` (ISO 8601, UTC) asks for OSM as it was then (an attic query)."""
-    radius = f"{radius_m:.0f}"
+    features, errors = _query_buildings(f"around:{radius_m:.0f},{latitude},{longitude}", date)
+    if features is not None:
+        return features
+    if date:
+        # The OSM map API serves only the current data: falling back would silently change the date.
+        raise RuntimeError("No Overpass server answered the dated query. " + " | ".join(errors))
+    try:
+        return _download_buildings_from_osm_api(latitude, longitude, radius_m + 10)
+    except (OSError, ElementTree.ParseError) as error:
+        errors.append(f"OSM map API: {error}")
+    raise RuntimeError("No OpenStreetMap building service responded. " + " | ".join(errors))
+
+
+def _query_buildings(area: str, date: str | None) -> tuple[tuple[dict[str, Any], ...] | None, list[str]]:
+    """Buildings in an Overpass area filter from the first server that answers, or ``None`` and each server's error."""
     attic = f'[date:"{date}"]' if date else ""
     # Attic queries rebuild history and take much longer than current ones.
     server_timeout, read_timeout = (120, 150) if date else (25, 20)
     query = (
         f"[out:json][timeout:{server_timeout}]{attic};("
-        f'way["building"](around:{radius},{latitude},{longitude});'
-        f'relation["building"]["type"="multipolygon"](around:{radius},{latitude},{longitude});'
-        f'way["building:part"](around:{radius},{latitude},{longitude});'
-        f'relation["building:part"]["type"="multipolygon"](around:{radius},{latitude},{longitude});'
+        f'way["building"]({area});'
+        f'relation["building"]["type"="multipolygon"]({area});'
+        f'way["building:part"]({area});'
+        f'relation["building:part"]["type"="multipolygon"]({area});'
         ");"
         # meta adds each element's version, timestamp and changeset.
         "out meta geom;"
@@ -320,22 +334,14 @@ def _download_buildings(latitude: float, longitude: float, radius_m: float, date
         try:
             with urlopen(request, timeout=read_timeout) as response:  # noqa: S310 - fixed HTTPS endpoint
                 candidate = json.loads(response.read().decode("utf-8"))
-            if isinstance(candidate, dict):
+            # An answer cut by the server's own time limit is valid JSON with a remark: part of the buildings is missing.
+            if isinstance(candidate, dict) and "error" not in str(candidate.get("remark", "")):
                 payload = candidate
                 break
-            errors.append(f"{endpoint}: invalid response")
+            errors.append(f"{endpoint}: {(candidate.get('remark') if isinstance(candidate, dict) else None) or 'invalid response'}")
         except (OSError, json.JSONDecodeError) as error:
             errors.append(f"{endpoint}: {error}")
-    if payload is not None:
-        return _features_from_osm_elements(payload.get("elements", []))
-    if date:
-        # The OSM map API serves only the current data: falling back would silently change the date.
-        raise RuntimeError("No Overpass server answered the dated query. " + " | ".join(errors))
-    try:
-        return _download_buildings_from_osm_api(latitude, longitude, radius_m + 10)
-    except (OSError, ElementTree.ParseError) as error:
-        errors.append(f"OSM map API: {error}")
-    raise RuntimeError("No OpenStreetMap building service responded. " + " | ".join(errors))
+    return (None if payload is None else _features_from_osm_elements(payload.get("elements", []))), errors
 
 
 def _osm_cache_directory() -> Path | None:
@@ -387,6 +393,43 @@ def fetch_osm_cell(latitude_cell: int, longitude_cell: int, date: str | None = N
     center_longitude = (longitude_cell + 0.5) * OSM_CELL_DEGREES
     half_diagonal_m = math.hypot(1.0, math.cos(math.radians(center_latitude))) * OSM_CELL_DEGREES / 2 * math.pi / 180 * EARTH_RADIUS_M
     features = _download_buildings(round(center_latitude, 6), round(center_longitude, 6), OSM_QUERY_RADIUS_M + half_diagonal_m, date)
+    _store_osm_cell(latitude_cell, longitude_cell, features, date, frozen)
+    return features
+
+
+def fetch_osm_cells(cells: Iterable[tuple[int, int]], date: str) -> int:
+    """Store many cells as OSM was on ``date``, frozen, from one query for the area around them; how many buildings it holds.
+
+    Each cell keeps the buildings within the radius ``fetch_osm_cell`` asks for, so an analysis reads the same footprints either way.
+    """
+    cells = sorted(set(cells))
+    if not cells:
+        return 0
+    middle = (cells[0][0] + cells[-1][0] + 1) / 2 * OSM_CELL_DEGREES
+    meters = math.pi / 180 * EARTH_RADIUS_M
+    scale = math.cos(math.radians(middle))
+    radius = OSM_QUERY_RADIUS_M + math.hypot(1.0, scale) * OSM_CELL_DEGREES / 2 * meters
+    south, north = min(cell[0] for cell in cells) * OSM_CELL_DEGREES, (max(cell[0] for cell in cells) + 1) * OSM_CELL_DEGREES
+    west, east = min(cell[1] for cell in cells) * OSM_CELL_DEGREES, (max(cell[1] for cell in cells) + 1) * OSM_CELL_DEGREES
+    reach_lat, reach_lon = 1.1 * radius / meters, 1.1 * radius / meters / scale
+    features, errors = _query_buildings(f"{south - reach_lat:.6f},{west - reach_lon:.6f},{north + reach_lat:.6f},{east + reach_lon:.6f}", date)
+    if features is None:
+        raise RuntimeError("No Overpass server answered the dated query. " + " | ".join(errors))
+
+    def plane(longitudes: Any, latitudes: Any) -> tuple[Any, Any]:
+        return longitudes * meters * scale, latitudes * meters
+
+    shapes = [shapely.ops.transform(plane, shapely.geometry.shape(feature["geometry"])) for feature in features]
+    tree = shapely.STRtree(shapes)
+    for cell in cells:
+        center = shapely.geometry.Point(*plane((cell[1] + 0.5) * OSM_CELL_DEGREES, (cell[0] + 0.5) * OSM_CELL_DEGREES))
+        near = sorted(int(index) for index in tree.query(center, predicate="dwithin", distance=radius))
+        _store_osm_cell(*cell, tuple(features[index] for index in near), date, True)
+    cell_buildings.cache_clear()
+    return len(features)
+
+
+def _store_osm_cell(latitude_cell: int, longitude_cell: int, features: tuple[dict[str, Any], ...], date: str | None, frozen: bool) -> None:
     path = osm_cell_path(latitude_cell, longitude_cell)
     if path is not None:
         try:
@@ -399,12 +442,11 @@ def fetch_osm_cell(latitude_cell: int, longitude_cell: int, date: str | None = N
                 "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 **({"date": date} if date else {}),
                 **({"frozen": True} if frozen else {}),
-                "center": [center_longitude, center_latitude],
+                "center": [(longitude_cell + 0.5) * OSM_CELL_DEGREES, (latitude_cell + 0.5) * OSM_CELL_DEGREES],
                 "features": list(features),
             }).encode("utf-8"))
         except OSError:
             pass
-    return features
 
 
 @lru_cache(maxsize=64)
@@ -430,9 +472,30 @@ def cell_buildings(latitude_cell: int, longitude_cell: int) -> tuple[dict[str, A
         raise
 
 
-def nearby_buildings(latitude: float, longitude: float) -> list[dict[str, Any]]:
-    """Footprints used for analysis: OSM elements with accepted, current corrections applied."""
-    return apply_corrections(osm_buildings(latitude, longitude))
+# Every tag that says how high a building starts or ends.
+HEIGHT_TAGS = ("height", "building:height", "building:levels", "min_height", "building:min_level", "building:min_height", "roof:levels", "roof:height")
+
+
+def heights_hidden() -> bool:
+    """Whether BUILDING_ANALYSIS_HIDE_OSM_HEIGHTS keeps OSM heights and storeys out of the analysis.
+
+    With it, a height or a storey count measured on the photos owes nothing to the tags it may be compared with.
+    """
+    return os.environ.get("BUILDING_ANALYSIS_HIDE_OSM_HEIGHTS", "").strip().lower() in {"1", "true", "yes"}
+
+
+def without_heights(features: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copies whose height is unknown; the shared cache is not modified."""
+    return [{**feature, "properties": {key: value for key, value in feature["properties"].items() if key not in HEIGHT_TAGS}} for feature in features]
+
+
+def nearby_buildings(latitude: float, longitude: float, *, tags: bool = False) -> list[dict[str, Any]]:
+    """Footprints used for analysis: OSM elements with accepted, current corrections applied.
+
+    Without heights when they are hidden from the analysis; ``tags`` keeps them, to read or show what OSM says.
+    """
+    features = apply_corrections(osm_buildings(latitude, longitude))
+    return without_heights(features) if heights_hidden() and not tags else features
 
 
 def osm_buildings(latitude: float, longitude: float) -> list[dict[str, Any]]:
@@ -441,8 +504,11 @@ def osm_buildings(latitude: float, longitude: float) -> list[dict[str, Any]]:
     Features are those with a wall within OSM_QUERY_RADIUS_M of the rounded
     camera position, matching an Overpass ``around`` query at that point.
     """
-    latitude_key, longitude_key = round(latitude, 4), round(longitude, 4)
-    features = cell_buildings(*osm_cell(latitude, longitude))
+    return buildings_in_reach(cell_buildings(*osm_cell(latitude, longitude)), latitude, longitude)
 
-    distances = nearest_wall_distances(build_scene(list(features), latitude_key, longitude_key))
-    return [feature for feature, distance in zip(features, distances) if distance <= OSM_QUERY_RADIUS_M]
+
+def buildings_in_reach(features: Iterable[dict[str, Any]], latitude: float, longitude: float) -> list[dict[str, Any]]:
+    """The buildings of a cell with a wall within OSM_QUERY_RADIUS_M of the rounded camera position."""
+    listed = list(features)
+    distances = nearest_wall_distances(build_scene(listed, round(latitude, 4), round(longitude, 4)))
+    return [feature for feature, distance in zip(listed, distances) if distance <= OSM_QUERY_RADIUS_M]

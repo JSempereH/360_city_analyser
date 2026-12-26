@@ -1,4 +1,4 @@
-"""Reference values to measure attribute providers against: the Spanish cadastre, the French BDNB, an engineer-labeled evaluation set and OSM tags.
+"""Reference values to measure attribute providers against: the Spanish cadastre, the French BDNB, the Helsinki building register, an engineer-labeled evaluation set and OSM tags.
 
 Each source measures different attributes and is never mixed with another in
 one score.
@@ -13,16 +13,17 @@ from typing import Any
 
 from ..attributes.card import review_provenance
 from ..attributes.taxonomy import ALL_ATTRIBUTES
-from . import bdnb, catastro
+from . import bdnb, catastro, helsinki
 from .matching import MIN_IOU
 
-SOURCES = ("catastro", "bdnb", "evaluation_set", "osm_tags")
+SOURCES = ("catastro", "bdnb", "helsinki", "evaluation_set", "osm_tags")
 # What each source can tell; anything else from it is ignored.
 SOURCE_ATTRIBUTES = {
     "catastro": ("floors", "construction_year", "building_type"),
     "bdnb": ("gem_material", "gem_llrs", "floors", "construction_year", "building_type"),
+    "helsinki": ("floors", "construction_year", "building_type", "surface_material"),
     "evaluation_set": ALL_ATTRIBUTES,
-    "osm_tags": ("floors", "construction_year", "building_type", "surface_material"),
+    "osm_tags": ("floors", "height_m", "construction_year", "building_type", "surface_material"),
 }
 
 
@@ -51,13 +52,15 @@ def load_truth(dataset_dir: Path, source: str) -> dict[str, dict[str, Any]]:
         raise ValueError(f"unknown reference source {source!r} (one of {', '.join(SOURCES)})")
     attributes = SOURCE_ATTRIBUTES[source]
     truth: dict[str, dict[str, Any]] = {}
-    if source == "catastro":
-        path = dataset_dir / "groundtruth" / "catastro.json"
+    if source in ("catastro", "helsinki"):
+        path = dataset_dir / "groundtruth" / f"{source}.json"
         if path.is_file():
             for building, record in json.loads(path.read_text(encoding="utf-8"))["buildings"].items():
                 values = {name: record.get(name) for name in attributes if record.get(name) is not None}
                 if values and record.get("use"):
                     values["use"] = record["use"]  # context for grouping, not scored
+                if values and record.get("note"):
+                    values["note"] = record["note"]  # the register's own warning, also for grouping
                 truth[building] = values
     elif source == "bdnb":
         path = dataset_dir / "groundtruth" / "bdnb.json"
@@ -100,6 +103,11 @@ def main() -> None:
     bdnb_command.add_argument("--department", help="French department code, e.g. 75 (default: looked up from the panoramas)")
     bdnb_command.add_argument("--millesime", default=bdnb.MILLESIME, help="BDNB release (default: %(default)s)")
     bdnb_command.add_argument("--min-iou", type=float, default=MIN_IOU, help="footprint overlap a match needs (default: %(default)s)")
+    helsinki_command = commands.add_parser("helsinki", help="match the dataset's OSM footprints to Helsinki's building register (storeys, year, use, facade material)")
+    helsinki_command.add_argument("dataset")
+    helsinki_command.add_argument("--data-root", type=Path, default=Path("data"))
+    helsinki_command.add_argument("--cache-dir", type=Path, default=None, help="where the register's area is kept (default: <data-root>/.groundtruth-cache)")
+    helsinki_command.add_argument("--min-iou", type=float, default=MIN_IOU, help="footprint overlap a match needs (default: %(default)s)")
     summary = commands.add_parser("summary", help="how many buildings each source covers, per attribute")
     summary.add_argument("dataset")
     summary.add_argument("--data-root", type=Path, default=Path("data"))
@@ -110,7 +118,8 @@ def main() -> None:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         found = result["match"]
-        print(f"{found['matched']} of {found['osm_footprints']} footprints matched to the cadastre ({found['cadastral_buildings_in_area']} cadastral buildings in the area) "
+        print(f"{found['matched']} of {found['osm_footprints']} footprints matched to the cadastre ({found['cadastral_buildings_in_area']} cadastral buildings in the area); "
+              f"{sum(record['cadastre_street'] is not None for record in result['buildings'].values())} with storeys on the photographed walls "
               f"-> {args.data_root / args.dataset / 'groundtruth' / 'catastro.json'}")
         return
     if args.command == "bdnb":
@@ -123,6 +132,16 @@ def main() -> None:
         agreement = ", ".join(f"{name} {count}" for name, count in result["material_agreement"].items())
         print(f"{found['matched']} of {found['osm_footprints']} footprints matched to the BDNB ({found['bdnb_buildings_in_area']} BDNB buildings in the area); "
               f"wall material: {agreement} -> {args.data_root / args.dataset / 'groundtruth' / 'bdnb.json'}")
+        return
+    if args.command == "helsinki":
+        try:
+            result = helsinki.build_reference(args.data_root, args.dataset, args.cache_dir or args.data_root / ".groundtruth-cache", min_iou=args.min_iou)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        found = result["match"]
+        print(f"{found['matched']} of {found['osm_footprints']} footprints matched to the register ({found['register_buildings_in_area']} registered buildings in the area); "
+              f"{sum(record['note'] is not None for record in result['buildings'].values())} completed before {helsinki.RELIABLE_FROM} or without a year, where the register may be wrong "
+              f"-> {args.data_root / args.dataset / 'groundtruth' / 'helsinki.json'}")
         return
     dataset_dir = args.data_root / args.dataset
     for source in SOURCES:
